@@ -26,7 +26,7 @@ Every claim below was checked in source at the commit in the pin table. File and
 | ESP-IDF | `v6.1` at `fff9895c82d744c7237be8847347bdd1b07c6643` | Proposed. Fallback `v5.5.6` at `880a203ae603d08a94d06aa01e0d6761958e5e9e`. To confirm with the first compile. |
 | esp_rtl_sdr | `davidcoulson/esp-rtl-sdr` tag `v0.9.4-dc.1` = `78d420d188971c941e211904e214678073e16d8d` | The fork esphome-rtl433 pins. Pin by SHA, not tag. |
 | espressif/usb | `1.6.0` | Required by esp_rtl_sdr on IDF 6 (`idf_component.yml`). |
-| rtl_433 (port source) | `merbanan/rtl_433` at `bd9073191aff109d7ea013bdcb921992b4f5a11f` | Same base as esphome-rtl433, so CPU numbers compare. Master `f35183aa` differs in the DSP files only cosmetically. |
+| rtl_433 (port source) | `merbanan/rtl_433` at `bd9073191aff109d7ea013bdcb921992b4f5a11f` | Same base as esphome-rtl433, so CPU numbers compare. Master `f35183aa` differs in the DSP files only cosmetically. Vendored with one patch to `pulse_detect.c` (`docs/DSP.md`). |
 | rtl_433_tests | `1aa8c29d6b9383739d1aeed495dbc5069b704392` | Capture source for host tests. |
 | esphome-rtl433 (read only) | `v0.1.13` at `c06a76106e286833ce226d62e5136cc8f54314e6` | Lessons only. Not forked. |
 | HA frontend (checked) | `dev` at `5cfdff0e21690256ea780efc76f354f6c1f0c3a1` | Radio frequency panel. |
