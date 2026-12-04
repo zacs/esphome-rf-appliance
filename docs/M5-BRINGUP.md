@@ -51,7 +51,7 @@ All confirmed in a vendor source. "Docs" is the [Unit PoE-P4 page](https://docs.
 
 ## Measurements
 
-Fill in on the bench.
+Fill in on the bench. The 5-minute smoke test passed on 2026-12-04: firmware `rf-receiver`, ESPHome 2026.11.0 (the owner's dashboard), 0 dropped samples, 0 USB overruns, 0 stream restarts.
 
 | What | How | Value |
 | --- | --- | --- |
@@ -64,11 +64,12 @@ Fill in on the bench.
 | PoE draw, streaming 915 MHz | Switch port, during a 915 dwell | |
 | Dongle current | Inline USB meter on the C-to-A adapter | |
 | VBUS at the dongle | Inline USB meter, while streaming | |
-| Chip temperature | `Chip Temperature` sensor after 1 h, in its box | |
-| CPU load, core 0 / core 1 | `CPU Load Core 0/1` sensors | |
-| Free internal heap, PSRAM | `Heap Free`, `PSRAM Free` at start and after 24 h | |
-| Stack headroom | `Reader Stack Free`, `DSP Stack Free` (bytes) | |
-| Measured rate per band | `Effective Sample Rate` while on each band | |
+| Chip temperature | `Chip Temperature` sensor after 1 h, in its box | 36.9 °C (smoke test, 2026-12-04; 6 min after boot) |
+| CPU load, core 0 / core 1 | `CPU Load Core 0/1` sensors | 1.0-1.3 % / 9.3-9.6 % (Phase 1: the DSP task only counts) |
+| Free internal heap, PSRAM | `Heap Free`, `PSRAM Free` at start and after 24 h | Smoke test: heap 396,812-396,860 B, PSRAM 31.32 MB. After 24 h: |
+| Stack headroom | `Reader Stack Free`, `DSP Stack Free` (bytes) | Reader 4,120 B of 6,144; DSP 7,792 B of 8,192 |
+| Measured rate per band | `Effective Sample Rate` while on each band | 915 MHz: 2,047,229-2,048,000 S/s. 433.92 MHz: not sampled in the smoke test; the soak checks it |
+| Deaf time per band hop | `tests/hw_smoke.py` report (from samples and uptime) | About 2.8 s per 433↔915 hop, 8.6 % of air time at 30 s dwells (smoke test estimate) |
 
 ## Bench procedure
 
@@ -204,4 +205,7 @@ For Seattle:
 
 - Two silicon variants exist. Which one is on the bench decides `engineering_sample`.
 - PSRAM: the vendor page says "Octal". ESPHome runs the P4's in-package PSRAM in hex mode, which worked on the Waveshare board with the same chip. Confirm in the boot log.
+- Band hops cost air time. Moving between 433.92 MHz (250 kS/s) and 915 MHz (2048 kS/s) changes the sample rate, which stops and restarts the stream: about 2.8 s deaf per hop in the smoke test, 8.6 % of the time at 30 s dwells. The soak measures it over a day. Ways to cut it, for Phase 2: longer dwells, or the same rate on both bands so a hop is an in-place retune.
+- The bench firmware was built with ESPHome 2026.11.0, not the pinned 2026.10.2. The 2026-11-24 re-check found no RF/IR API change in 2026.11.0. Move the pin to 2026.11.0 once the soak passes on it.
+- With nothing connected to its API for 15 minutes, the firmware reboots (`api: reboot_timeout`). That is standard ESPHome behaviour. Add the puck to Home Assistant so it does not cycle when no test is running.
 - No automatic reboot exists for a reader task stuck inside a driver call. The hub flags it as an error after 2 minutes. Whether to add a reboot there is a decision for after the soak.

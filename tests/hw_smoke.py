@@ -94,10 +94,14 @@ class Monitor:
         self.min = {}
         self.max = {}
         self.bands_seen = set()
+        self.current_band = None  # last value of the band sensor
+        self.band_rates = {}  # band label -> rate readings taken while on it
         self.rate_failures = []
+        self.samples_at = []  # (uptime s, samples MS) pairs, for the hop overhead estimate
         self.reboots = 0
         self.disconnects = 0
         self.problems = []
+        self.notes = []
         self.csv_writer = None
         self.started = time.monotonic()
 
@@ -135,9 +139,18 @@ class Monitor:
             print(f"[{elapsed:8.0f} s] REBOOT: uptime went from {self.last[role]:.0f} s to {value:.0f} s")
         if role == "band":
             self.bands_seen.add(value)
+            self.current_band = value
         if role == "rate" and isinstance(value, float) and value > 0:
-            if not any(abs(value - rate) <= 0.02 * rate for _, rate in self.args.band):
-                self.rate_failures.append(value)
+            # The hub publishes the rate only once a stream has run 5 s, so the band sensor has caught up by then
+            want = self.band_rate(self.current_band)
+            if want is not None:
+                self.band_rates.setdefault(self.current_band, []).append(value)
+                if abs(value - want) > 0.02 * want:
+                    self.rate_failures.append(f"{value:.0f} S/s on {self.current_band}")
+            elif not any(abs(value - rate) <= 0.02 * rate for _, rate in self.args.band):
+                self.rate_failures.append(f"{value:.0f} S/s")
+        if role in ("samples", "uptime") and isinstance(value, float):
+            self.pair_samples(role, value)
         if role in ("dropped", "overruns", "restarts") and role in self.last and value != self.last[role]:
             print(f"[{elapsed:8.0f} s] {role} moved: {self.last[role]} -> {value}")
         self.first.setdefault(role, value)
@@ -145,6 +158,32 @@ class Monitor:
         if isinstance(value, (int, float)) and not isinstance(value, bool):
             self.min[role] = min(self.min.get(role, value), value)
             self.max[role] = max(self.max.get(role, value), value)
+
+    def band_rate(self, label):
+        for freq, rate in self.args.band:
+            if label == f"{freq:.3f} MHz":
+                return rate
+        return None
+
+    def pair_samples(self, role, value):
+        # Samples and uptime both update once a minute: pair each samples reading with the latest uptime
+        if role == "samples" and "uptime" in self.last:
+            self.samples_at.append((self.last["uptime"], value))
+
+    def hop_overhead(self):
+        """(average S/s, gap-free average S/s, seconds lost per hop), or None without enough data."""
+        if len(self.args.band) < 2 or len(self.samples_at) < 2 or self.reboots:
+            return None
+        (t0, s0), (t1, s1) = self.samples_at[0], self.samples_at[-1]
+        if t1 - t0 < 120 or s1 <= s0:
+            return None
+        average = (s1 - s0) * 1e6 / (t1 - t0)
+        dwell = self.args.dwell
+        per_cycle = sum(rate * dwell for _, rate in self.args.band)
+        ideal = per_cycle / (dwell * len(self.args.band))
+        cycle = per_cycle / average  # seconds one full cycle of hops really takes
+        lost = (cycle - dwell * len(self.args.band)) / len(self.args.band)
+        return average, ideal, lost
 
     def verdict(self, soak: bool):
         problems = list(self.problems)
@@ -156,7 +195,15 @@ class Monitor:
         if "rate" not in self.last:
             problems.append("no sample-rate reading")
         if self.rate_failures:
-            problems.append(f"sample rate off every band by > 2%: {self.rate_failures[:5]}")
+            problems.append(f"sample rate off by > 2%: {self.rate_failures[:5]}")
+        for label in sorted(want_bands - set(self.band_rates)):
+            if soak:
+                problems.append(f"no sample-rate reading on {label}")
+            else:
+                self.notes.append(
+                    f"{label}: no sample-rate reading in this run (the 60 s updates can keep landing on the other "
+                    "band); the soak checks it"
+                )
         for role, label in (("dropped", "dropped samples"), ("overruns", "USB overruns"), ("restarts", "stream restarts")):
             if role in self.last and self.last[role] != self.first[role]:
                 problems.append(f"{label} moved: {self.first[role]:.0f} -> {self.last[role]:.0f}")
@@ -179,6 +226,17 @@ class Monitor:
             else:
                 print(f"  {role:14} {first!s:>14} {last!s:>14}")
         print(f"  bands seen: {', '.join(sorted(self.bands_seen)) or 'none'}")
+        for label in sorted(self.band_rates):
+            rates = self.band_rates[label]
+            print(f"  rate on {label}: {len(rates)} reading(s), {min(rates):.0f} to {max(rates):.0f} S/s")
+        if (overhead := self.hop_overhead()) is not None:
+            average, ideal, lost = overhead
+            print(
+                f"  streamed {average:.0f} S/s on average; {ideal:.0f} with no gaps and {self.args.dwell:.0f} s dwells:"
+                f" about {lost:.1f} s deaf per hop ({100 * (1 - average / ideal):.1f} % of the time)"
+            )
+        for note in self.notes:
+            print(f"  note: {note}")
 
 
 async def run(args) -> int:
@@ -228,8 +286,8 @@ async def run(args) -> int:
     if not classified:
         print(f"\nFAIL\n  - never connected to {args.host}:{args.port}: check the address, and that --key is this device's api key")
         return 1
-    monitor.report()
     problems = monitor.verdict(soak=args.duration >= 3600)
+    monitor.report()
     if problems:
         print("\nFAIL")
         for problem in problems:
@@ -247,6 +305,9 @@ def main():
     parser.add_argument("--duration", type=parse_duration, default=parse_duration("5m"), help="e.g. 5m, 24h")
     parser.add_argument("--band", type=parse_band, action="append", help="FREQ_MHZ:RATE, once per band")
     parser.add_argument("--csv", help="write every reading here")
+    parser.add_argument(
+        "--dwell", type=parse_duration, default=parse_duration("30s"), help="each band's dwell (for the hop estimate)"
+    )
     args = parser.parse_args()
     if not args.key:
         parser.error("the API encryption key is required (--key or RF_PUCK_API_KEY)")
