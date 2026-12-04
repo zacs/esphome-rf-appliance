@@ -224,6 +224,9 @@ async def run(args) -> int:
         if csv_file:
             csv_file.close()
 
+    if not classified:
+        print(f"\nFAIL\n  - never connected to {args.host}:{args.port}: check the address, and that --key is this device's api key")
+        return 1
     monitor.report()
     problems = monitor.verdict(soak=args.duration >= 3600)
     if problems:

@@ -109,10 +109,33 @@ The LED shows the radio state, dim and steady:
 
 ### Step 3: five-minute smoke test
 
+Run it on any computer on the same network as the puck, with Python 3.11 or newer: a laptop, or for step 5 an always-on box. It talks to the puck's native API on port 6053, like Home Assistant does, and changes nothing. It can run while Home Assistant is connected.
+
+One-time setup, from a checkout of this repo's branch:
+
 ```bash
-pip install aioesphomeapi
-python3 tests/hw_smoke.py <device-ip> --key <api key>
+git clone -b claude/sweet-fermi-j42fd2 https://github.com/zacs/esphome-rf-appliance
 ```
+
+```bash
+cd esphome-rf-appliance
+```
+
+```bash
+python3 -m venv .venv
+```
+
+```bash
+.venv/bin/pip install aioesphomeapi==46.30.0
+```
+
+Then run it with the puck's IP and its `rf_puck_api_key`:
+
+```bash
+.venv/bin/python tests/hw_smoke.py <device-ip> --key <api key>
+```
+
+Or put the key in `RF_PUCK_API_KEY` and leave `--key` off.
 
 Pass: `PASS`, with both bands seen, sample rates within 2 % of 250 kS/s and 2048 kS/s, and no dropped samples, overruns, restarts, reboots or API drops.
 
@@ -124,8 +147,10 @@ Pass: `PASS`, with both bands seen, sample rates within 2 % of 250 kS/s and 2048
 
 ### Step 5: the Phase 1 exit soak
 
+Run it on a machine that stays on and on the network for the whole day. Use `nohup` or `tmux`, so closing the terminal does not stop it:
+
 ```bash
-python3 tests/hw_smoke.py <device-ip> --key <api key> --duration 24h --csv soak-24h.csv
+nohup .venv/bin/python tests/hw_smoke.py <device-ip> --key <api key> --duration 24h --csv soak-24h.csv > soak-24h.log 2>&1 &
 ```
 
 Pass: `PASS`. That means 0 dropped samples, 0 USB overruns, 0 stream restarts, no reboots, no API drops and flat internal heap over 24 hours. Keep the CSV and fill in the table above.
