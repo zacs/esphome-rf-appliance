@@ -1,0 +1,75 @@
+--- a/src/pulse_detect.c
++++ b/src/pulse_detect.c
+@@ -44,6 +44,7 @@
+ 
+     int data_counter;    ///< Counter for how much of data chunk is processed
+     int lead_in_counter; ///< Counter for allowing initial noise estimate to settle
++    int eop_on_spurious; ///< End the package at the next sample (kept here so it survives the end of a chunk)
+ 
+     int ook_low_estimate;  ///< Estimate for the OOK low level (base noise level) in the envelope data
+     int ook_high_estimate; ///< Estimate for the OOK high level
+@@ -78,6 +79,7 @@
+     pulse_detect->max_pulse         = 0;
+     pulse_detect->data_counter      = 0;
+     pulse_detect->lead_in_counter   = 0;
++    pulse_detect->eop_on_spurious   = 0;
+     pulse_detect->ook_low_estimate  = 0;
+     pulse_detect->ook_high_estimate = 0;
+     pulse_detect_fsk_init(&pulse_detect->pulse_detect_fsk);
+@@ -264,6 +266,7 @@
+             pulses->gap[pulses->num_pulses] = s->pulse_length; // Store gap width
+             pulses->num_pulses += 1;                           // Store last pulse
+             s->ook_state = PD_OOK_STATE_IDLE;
++            s->eop_on_spurious = 0;
+             // Store estimates
+             pulses->ook_low_estimate  = s->ook_low_estimate;
+             pulses->ook_high_estimate = s->ook_high_estimate;
+@@ -288,7 +291,6 @@
+         fsk_pulses->start_ago += len;
+     }
+ 
+-    int eop_on_spurious = 0;
+     // Process all new samples
+     while (s->data_counter < len) {
+         // Calculate OOK detection threshold and hysteresis
+@@ -320,6 +322,7 @@
+                     s->pulse_length = 0;
+                     s->max_pulse = 0;
+                     pulse_detect_fsk_init(&s->pulse_detect_fsk);
++                    s->eop_on_spurious = 0;
+                     s->ook_state = PD_OOK_STATE_PULSE;
+                 }
+                 else {    // We are still idle..
+@@ -344,7 +347,7 @@
+                             s->ook_state = PD_OOK_STATE_IDLE;
+                         } else {
+                             // otherwise emit a package, which then goes back to idle
+-                            eop_on_spurious = 1;
++                            s->eop_on_spurious = 1;
+                             s->ook_state = PD_OOK_STATE_GAP;
+                         }
+                     }
+@@ -429,6 +432,7 @@
+                     // EOP if too many pulses
+                     if (pulses->num_pulses >= PD_MAX_PULSES) {
+                         s->ook_state = PD_OOK_STATE_IDLE;
++                        s->eop_on_spurious = 0;
+                         // Store estimates
+                         pulses->ook_low_estimate = s->ook_low_estimate;
+                         pulses->ook_high_estimate = s->ook_high_estimate;
+@@ -444,13 +448,14 @@
+                 }
+ 
+                 // EOP if gap is too long
+-                if (eop_on_spurious
++                if (s->eop_on_spurious
+                         || (s->pulse_length > (PD_MAX_GAP_RATIO * s->max_pulse)    // gap/pulse ratio exceeded
+                             && s->pulse_length > (PD_MIN_GAP_MS * samples_per_ms)) // Minimum gap exceeded
+                         || s->pulse_length > (PD_MAX_GAP_MS * samples_per_ms)) {   // maximum gap exceeded
+                     pulses->gap[pulses->num_pulses] = s->pulse_length;    // Store gap width
+                     pulses->num_pulses += 1;    // Store last pulse
+                     s->ook_state = PD_OOK_STATE_IDLE;
++                    s->eop_on_spurious = 0;
+                     // Store estimates
+                     pulses->ook_low_estimate = s->ook_low_estimate;
+                     pulses->ook_high_estimate = s->ook_high_estimate;
