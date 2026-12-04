@@ -13,7 +13,7 @@ Status: Phase 1 (board bring-up). The `rtl_sdr` hub streams both bands and count
 - `examples/m5-unit-poe-p4.yaml`: the M5 config. Copy `examples/secrets.yaml.example` to `examples/secrets.yaml` first.
 - `bringup/esphome-rtl433-m5.yaml`: bring-up step 1, esphome-rtl433 used unmodified to prove the hardware.
 - `tests/config_tests.py`: config validation tests, no hardware needed.
-- `tests/hw_smoke.py`: smoke test and soak monitor for a running puck.
+- `tests/hw_smoke.py`: smoke test and soak monitor for a running puck. `tests/Dockerfile` runs it in a slim container.
 
 ## Tests
 

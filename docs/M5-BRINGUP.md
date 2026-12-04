@@ -109,33 +109,29 @@ The LED shows the radio state, dim and steady:
 
 ### Step 3: five-minute smoke test
 
-Run it on any computer on the same network as the puck, with Python 3.11 or newer: a laptop, or for step 5 an always-on box. It talks to the puck's native API on port 6053, like Home Assistant does, and changes nothing. It can run while Home Assistant is connected.
+Run it on any machine on the same network as the puck that has Docker, for example a server VM. It runs in a slim container (`tests/Dockerfile`: Python 3.13 slim plus aioesphomeapi), so nothing is installed on the host. It talks to the puck's native API on port 6053, like Home Assistant does, and changes nothing. It can run while Home Assistant is connected.
 
-One-time setup, from a checkout of this repo's branch:
-
-```bash
-git clone -b claude/sweet-fermi-j42fd2 https://github.com/zacs/esphome-rf-appliance
-```
+One-time setup. Build the image straight from GitHub (rebuild after the script changes):
 
 ```bash
-cd esphome-rf-appliance
+docker build -t rf-puck-smoke "https://github.com/zacs/esphome-rf-appliance.git#claude/sweet-fermi-j42fd2:tests"
 ```
+
+Put the API key in a file only you can read, so it stays out of shell history and `ps`:
 
 ```bash
-python3 -m venv .venv
+install -m 600 /dev/null rf-puck.env
 ```
+
+Edit `rf-puck.env` to hold one line, `RF_PUCK_API_KEY=` followed by the `rf_puck_api_key` from your `secrets.yaml`, with no quotes.
+
+Then run it with the puck's IP address:
 
 ```bash
-.venv/bin/pip install aioesphomeapi==46.30.0
+docker run --rm --env-file rf-puck.env rf-puck-smoke <device-ip>
 ```
 
-Then run it with the puck's IP and its `rf_puck_api_key`:
-
-```bash
-.venv/bin/python tests/hw_smoke.py <device-ip> --key <api key>
-```
-
-Or put the key in `RF_PUCK_API_KEY` and leave `--key` off.
+Use the IP, not `rf-puck.local`: mDNS names do not resolve inside Docker's default network.
 
 Pass: `PASS`, with both bands seen, sample rates within 2 % of 250 kS/s and 2048 kS/s, and no dropped samples, overruns, restarts, reboots or API drops.
 
@@ -147,11 +143,41 @@ Pass: `PASS`, with both bands seen, sample rates within 2 % of 250 kS/s and 2048
 
 ### Step 5: the Phase 1 exit soak
 
-Run it on a machine that stays on and on the network for the whole day. Use `nohup` or `tmux`, so closing the terminal does not stop it:
+Run it on a machine that stays on for the whole day, from the folder that holds `rf-puck.env`. The container runs in the background, so logging out does not stop it. It writes every reading to `soak/soak-24h.csv`, owned by you:
 
 ```bash
-nohup .venv/bin/python tests/hw_smoke.py <device-ip> --key <api key> --duration 24h --csv soak-24h.csv > soak-24h.log 2>&1 &
+mkdir -p soak
 ```
+
+```bash
+docker run -d --name rf-puck-soak --env-file rf-puck.env --user "$(id -u):$(id -g)" -v "$PWD/soak:/data" rf-puck-smoke <device-ip> --duration 24h --csv /data/soak-24h.csv
+```
+
+Follow it as it runs (Ctrl-C stops following, not the soak). It prints a line when it connects and whenever a counter moves, and is otherwise quiet until the end:
+
+```bash
+docker logs -f rf-puck-soak
+```
+
+After 24 hours, this prints the result code: 0 is a pass, 1 a fail.
+
+```bash
+docker wait rf-puck-soak
+```
+
+The verdict and its reasons are at the end of the log:
+
+```bash
+docker logs rf-puck-soak | tail -25
+```
+
+Then remove the finished container:
+
+```bash
+docker rm rf-puck-soak
+```
+
+The container does not restart itself. A restart would reset its baselines, so if the VM reboots mid-soak, start the soak again.
 
 Pass: `PASS`. That means 0 dropped samples, 0 USB overruns, 0 stream restarts, no reboots, no API drops and flat internal heap over 24 hours. Keep the CSV and fill in the table above.
 

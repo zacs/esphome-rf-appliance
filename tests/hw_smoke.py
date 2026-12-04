@@ -20,7 +20,8 @@ Checks:
   - dropped samples, USB overruns and stream restarts do not move
   - the device does not reboot (uptime never goes back) and the connection does not drop
   - free internal heap stays flat (end within 2% of start; soak only)
-Exit code 0 on pass, 1 on fail. Requires: pip install aioesphomeapi
+Exit code 0 on pass, 1 on fail. Requires aioesphomeapi; tests/Dockerfile runs it in a container instead
+(see docs/M5-BRINGUP.md, steps 3 and 5).
 """
 
 import argparse
