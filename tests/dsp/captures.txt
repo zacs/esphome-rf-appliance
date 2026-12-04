@@ -1,0 +1,19 @@
+# rtl_433_tests captures replayed by compare_captures.py, at the rtl_433_tests commit pinned there.
+# Frequency and sample rate come from each file name. The second column is what the bridge must do with the
+# capture at its defaults: `forward` = at least one burst reaches Home Assistant, `drop` = none does.
+#
+# 433.92 MHz at 250 kS/s: remotes and sensors, OOK
+tests/EV1527-Universal-Remote/g018_433.92M_250k.cu8  forward
+tests/generic-4ch-black-remote-433mhz/01/g001_433.92M_250k.cu8  forward
+tests/lucci-air-ceiling-fan-remote/01/g001_433.987M_250k.cu8  forward
+tests/nutek_car_remote/01/g002_433.92M_250k.cu8  forward
+tests/Byron-BY101/01/g001_433.92M_250k.cu8  forward
+tests/acurite/Acurite_3-in-1/02/g001_433.92M_250k.cu8  forward
+tests/oregon_scientific/WGR800X/01/WGR800X-g001_433.92M_250k.cu8  forward
+tests/lacrosse/tx141-bv2/g001_433.92M_250k.cu8  forward
+tests/Philips-AJ7010/01/21.1_ch2_B_433.92M_250k.cu8  forward
+# 2048 kS/s: the one OOK capture at this rate (a 912 MHz water meter), then FSK devices that must not be forwarded
+tests/Neptune-R900/01/g001_912M_2048k.cu8  forward
+tests/elster/02/elster_t2_cleartext_status_len38_01_910M_2048k.cu8  drop
+tests/elero/01/g003_869.4M_2048k.cu8  drop
+tests/olympia/9571/door_open_4ddf3b_868.4M_2048k.cu8  drop

@@ -4,3 +4,5 @@ __pycache__/
 *.pyc
 tests/build/
 /build/
+tests/dsp/build/
+tests/dsp/.cache/
