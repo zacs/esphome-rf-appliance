@@ -20,6 +20,9 @@ Checks:
   - dropped samples, USB overruns and stream restarts do not move
   - the device does not reboot (uptime never goes back) and the connection does not drop
   - free internal heap stays flat (end within 2% of start; soak only)
+It also prints the device's own warnings and errors as they happen (--log-level), so a counter that moves comes
+with the firmware's reason. `docker stop` or Ctrl-C ends a run early and still prints the readings; a run stopped
+early fails.
 Exit code 0 on pass, 1 on fail. Requires aioesphomeapi; tests/Dockerfile runs it in a container instead
 (see docs/M5-BRINGUP.md, steps 3 and 5).
 """
@@ -29,6 +32,7 @@ import asyncio
 import csv
 import os
 import re
+import signal
 import sys
 import time
 
@@ -38,6 +42,7 @@ from aioesphomeapi import (
     BinarySensorInfo,
     BinarySensorState,
     EntityCategory,
+    LogLevel,
     SensorInfo,
     SensorState,
     TextSensorInfo,
@@ -63,6 +68,13 @@ ROLES = {
     "uptime": "uptime",
 }
 REQUIRED = ["dongle", "dropped", "overruns", "restarts", "band", "rate", "heap"]
+LOG_LEVELS = {
+    "none": None,
+    "error": LogLevel.LOG_LEVEL_ERROR,
+    "warn": LogLevel.LOG_LEVEL_WARN,
+    "info": LogLevel.LOG_LEVEL_INFO,
+}
+ANSI = re.compile(r"\x1b\[[0-9;]*m")
 
 
 def parse_duration(text: str) -> float:
@@ -100,6 +112,8 @@ class Monitor:
         self.samples_at = []  # (uptime s, samples MS) pairs, for the hop overhead estimate
         self.reboots = 0
         self.disconnects = 0
+        self.device_logs = 0
+        self.stopped_early_at = None  # elapsed s, when the run was stopped before --duration
         self.problems = []
         self.notes = []
         self.csv_writer = None
@@ -159,6 +173,14 @@ class Monitor:
             self.min[role] = min(self.min.get(role, value), value)
             self.max[role] = max(self.max.get(role, value), value)
 
+    def on_log(self, msg):
+        elapsed = time.monotonic() - self.started
+        text = ANSI.sub("", msg.message.decode("utf-8", "replace")).strip()
+        self.device_logs += 1
+        print(f"[{elapsed:8.0f} s] device: {text}")
+        if self.csv_writer:
+            self.csv_writer.writerow([f"{elapsed:.1f}", "log", text])
+
     def band_rate(self, label):
         for freq, rate in self.args.band:
             if label == f"{freq:.3f} MHz":
@@ -213,6 +235,10 @@ class Monitor:
             problems.append(f"{self.reboots} reboot(s)")
         if self.disconnects:
             problems.append(f"API connection dropped {self.disconnects} time(s)")
+        if self.stopped_early_at is not None:
+            problems.append(
+                f"stopped early: {self.stopped_early_at / 3600:.1f} h of {self.args.duration / 3600:.1f} h"
+            )
         if soak and "heap" in self.first and self.last["heap"] < 0.98 * self.first["heap"]:
             problems.append(f"internal heap fell: {self.first['heap']:.0f} -> {self.last['heap']:.0f} B")
         return problems
@@ -235,20 +261,42 @@ class Monitor:
                 f"  streamed {average:.0f} S/s on average; {ideal:.0f} with no gaps and {self.args.dwell:.0f} s dwells:"
                 f" about {lost:.1f} s deaf per hop ({100 * (1 - average / ideal):.1f} % of the time)"
             )
+        if self.args.log_level != "none":
+            print(f"  device log lines at {self.args.log_level} or worse: {self.device_logs}")
         for note in self.notes:
             print(f"  note: {note}")
+
+
+async def wait_any(events, timeout):
+    """Wait until one of the events is set or the timeout passes."""
+    waiters = [asyncio.ensure_future(event.wait()) for event in events]
+    try:
+        await asyncio.wait(waiters, timeout=max(0.0, timeout), return_when=asyncio.FIRST_COMPLETED)
+    finally:
+        for waiter in waiters:
+            waiter.cancel()
 
 
 async def run(args) -> int:
     monitor = Monitor(args)
     csv_file = None
     if args.csv:
-        csv_file = open(args.csv, "w", newline="")
+        # Line buffered: every reading is on disk even if the run is killed
+        csv_file = open(args.csv, "w", newline="", buffering=1)
         monitor.csv_writer = csv.writer(csv_file)
         monitor.csv_writer.writerow(["elapsed_s", "role", "value"])
 
     deadline = time.monotonic() + args.duration
     stopped = asyncio.Event()
+    # docker stop (SIGTERM) or Ctrl-C: finish cleanly and report. As PID 1 in a container, Python ignores
+    # SIGTERM unless it has a handler.
+    finish = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    for sig in (signal.SIGTERM, signal.SIGINT):
+        try:
+            loop.add_signal_handler(sig, finish.set)
+        except (NotImplementedError, RuntimeError):
+            pass
 
     async def on_stop(expected: bool) -> None:
         if not expected:
@@ -259,13 +307,13 @@ async def run(args) -> int:
     client = APIClient(args.host, args.port, None, noise_psk=args.key, client_info="rf-puck-hw-smoke")
     classified = False
     try:
-        while time.monotonic() < deadline:
+        while time.monotonic() < deadline and not finish.is_set():
             stopped.clear()
             try:
                 await client.connect(on_stop=on_stop, login=True)
             except APIConnectionError as err:
                 print(f"connect failed: {err}; retrying in 10 s")
-                await asyncio.sleep(10)
+                await wait_any([finish], 10)
                 continue
             if not classified:
                 info = await client.device_info()
@@ -274,10 +322,14 @@ async def run(args) -> int:
                 monitor.classify(entities)
                 classified = True
             client.subscribe_states(monitor.on_state)
-            try:
-                await asyncio.wait_for(stopped.wait(), timeout=max(0.0, deadline - time.monotonic()))
-            except asyncio.TimeoutError:
+            if LOG_LEVELS[args.log_level] is not None:
+                client.subscribe_logs(monitor.on_log, log_level=LOG_LEVELS[args.log_level])
+            await wait_any([stopped, finish], deadline - time.monotonic())
+            if not stopped.is_set():
                 break
+        if finish.is_set() and time.monotonic() < deadline:
+            monitor.stopped_early_at = time.monotonic() - monitor.started
+            print(f"[{monitor.stopped_early_at:8.0f} s] stopped before the end of the run")
         await client.disconnect()
     finally:
         if csv_file:
@@ -305,6 +357,9 @@ def main():
     parser.add_argument("--duration", type=parse_duration, default=parse_duration("5m"), help="e.g. 5m, 24h")
     parser.add_argument("--band", type=parse_band, action="append", help="FREQ_MHZ:RATE, once per band")
     parser.add_argument("--csv", help="write every reading here")
+    parser.add_argument(
+        "--log-level", choices=list(LOG_LEVELS), default="warn", help="print device logs at this level or worse"
+    )
     parser.add_argument(
         "--dwell", type=parse_duration, default=parse_duration("30s"), help="each band's dwell (for the hop estimate)"
     )

@@ -154,7 +154,7 @@ mkdir -p soak
 docker run -d --name rf-puck-soak --env-file rf-puck.env --user "$(id -u):$(id -g)" -v "$PWD/soak:/data" rf-puck-smoke <device-ip> --duration 24h --csv /data/soak-24h.csv
 ```
 
-Follow it as it runs (Ctrl-C stops following, not the soak). It prints a line when it connects and whenever a counter moves, and is otherwise quiet until the end:
+Follow it as it runs (Ctrl-C stops following, not the soak). It prints a line when it connects, when a counter moves, and when the puck logs a warning or an error, such as the reason for a stream restart. Otherwise it is quiet until the end:
 
 ```bash
 docker logs -f rf-puck-soak
@@ -164,6 +164,12 @@ After 24 hours, this prints the result code: 0 is a pass, 1 a fail.
 
 ```bash
 docker wait rf-puck-soak
+```
+
+To end a run early, stop the container. It still prints its readings, but a run stopped early fails:
+
+```bash
+docker stop rf-puck-soak
 ```
 
 The verdict and its reasons are at the end of the log:
@@ -202,6 +208,8 @@ For Seattle:
 - The dongle cannot be power-cycled from firmware (always-on VBUS). If it ever wedges, bounce the PoE port from the switch.
 
 ## Open items
+
+- Soak run 1 (started 2026-12-04, ESPHome 2026.11.0). At 17.6 h: 0 dropped samples, 0 USB overruns, no reboots. But the stream restarted 3 times (at 10.2 h, 16.3 h and 17.6 h) and the API connection dropped once (at 58 min, reset by the puck). The firmware logs each restart's reason as a warning, but that version of the soak monitor did not listen, so the cause is unknown. The monitor now prints the puck's warnings. Run 2 finds the cause.
 
 - Two silicon variants exist. Which one is on the bench decides `engineering_sample`.
 - PSRAM: the vendor page says "Octal". ESPHome runs the P4's in-package PSRAM in hex mode, which worked on the Waveshare board with the same chip. Confirm in the boot log.
