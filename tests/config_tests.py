@@ -5,7 +5,7 @@ Valid cases run `esphome compile --only-generate` and check what the component g
 main.cpp, the sdkconfig options and the pinned IDF components. Invalid cases run `esphome config` and check the
 error text. Use the pinned ESPHome (see docs/API-STATUS.md):
 
-    pip install esphome==2026.10.2
+    pip install esphome==2026.11.0
     python3 tests/config_tests.py            # every case
     python3 tests/config_tests.py -k dwell   # cases whose name contains "dwell"
 """

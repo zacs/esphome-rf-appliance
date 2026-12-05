@@ -22,7 +22,7 @@ Status: Phase 1 (board bring-up) is in its 24-hour soak. Phase 2 (the OOK demodu
 Use the pinned ESPHome:
 
 ```bash
-pip install esphome==2026.10.2
+pip install esphome==2026.11.0
 ```
 
 ```bash

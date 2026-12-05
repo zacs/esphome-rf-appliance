@@ -1,13 +1,13 @@
 # M5 Unit PoE-P4 bring-up (Phase 1)
 
-Status, 2026-11-06: the firmware builds and passes its config tests. The bench steps below need the board. The measurement table is still blank.
+Status, 2026-12-05: **Phase 1 exit met.** The 24-hour soak had 0 dropped samples and 0 USB overruns. Its stricter extra checks failed on 3 stream restarts and 1 API drop; see [soak run 1](#soak-run-1-2026-12-04). The power and silicon rows of the measurement table are still blank.
 
 ## What is done and what is left
 
 Done without hardware:
 
 - The `rtl_sdr` hub component: driver, USB reader task, DSP task (counts samples for now), band hopping, fault recovery, diagnostics, status LED. See `components/rtl_sdr/`.
-- `examples/m5-unit-poe-p4.yaml`. It compiles with ESPHome 2026.10.2 and ESP-IDF 6.1.0, with no warnings. Image 640 KB, static RAM 15 %.
+- `examples/m5-unit-poe-p4.yaml`. It compiles with ESPHome 2026.11.0 (the version soaked) and ESP-IDF 6.1.0, with no warnings. Image 625 KB, static RAM 15 %.
 - `bringup/esphome-rtl433-m5.yaml`: esphome-rtl433's own example with only the board block changed, for step 1.
 - `tests/config_tests.py`: 45 cases (valid and invalid) plus the example. All pass.
 - `tests/hw_smoke.py`: the smoke test and the 24-hour soak monitor.
@@ -51,7 +51,7 @@ All confirmed in a vendor source. "Docs" is the [Unit PoE-P4 page](https://docs.
 
 ## Measurements
 
-Fill in on the bench. The 5-minute smoke test passed on 2026-12-04: firmware `rf-receiver`, ESPHome 2026.11.0 (the owner's dashboard), 0 dropped samples, 0 USB overruns, 0 stream restarts.
+Fill in on the bench. The 5-minute smoke test passed on 2026-12-04: firmware `rf-receiver`, ESPHome 2026.11.0 (the owner's dashboard), 0 dropped samples, 0 USB overruns, 0 stream restarts. The 24-hour figures are from soak run 1, on the bench and not in a box.
 
 | What | How | Value |
 | --- | --- | --- |
@@ -64,12 +64,23 @@ Fill in on the bench. The 5-minute smoke test passed on 2026-12-04: firmware `rf
 | PoE draw, streaming 915 MHz | Switch port, during a 915 dwell | |
 | Dongle current | Inline USB meter on the C-to-A adapter | |
 | VBUS at the dongle | Inline USB meter, while streaming | |
-| Chip temperature | `Chip Temperature` sensor after 1 h, in its box | 36.9 °C (smoke test, 2026-12-04; 6 min after boot) |
-| CPU load, core 0 / core 1 | `CPU Load Core 0/1` sensors | 1.0-1.3 % / 9.3-9.6 % (Phase 1: the DSP task only counts) |
-| Free internal heap, PSRAM | `Heap Free`, `PSRAM Free` at start and after 24 h | Smoke test: heap 396,812-396,860 B, PSRAM 31.32 MB. After 24 h: |
-| Stack headroom | `Reader Stack Free`, `DSP Stack Free` (bytes) | Reader 4,120 B of 6,144; DSP 7,792 B of 8,192 |
-| Measured rate per band | `Effective Sample Rate` while on each band | 915 MHz: 2,047,229-2,048,000 S/s. 433.92 MHz: not sampled in the smoke test; the soak checks it |
-| Deaf time per band hop | `tests/hw_smoke.py` report (from samples and uptime) | About 2.8 s per 433↔915 hop, 8.6 % of air time at 30 s dwells (smoke test estimate) |
+| Chip temperature | `Chip Temperature` sensor after 1 h, in its box | 36.9-37.9 °C over 24 h on the bench. In its box: not yet. |
+| CPU load, core 0 / core 1 | `CPU Load Core 0/1` sensors | 0.8-2.1 % / 8.7-10.6 % over 24 h (Phase 1: the DSP task only counts) |
+| Free internal heap, PSRAM | `Heap Free`, `PSRAM Free` at start and after 24 h | Heap: 397,700 B at the start, 396,808 B after 24 h; first-hour and last-hour medians 396,780 and 396,808 B. PSRAM: 31,318,060 to 31,318,032 B. Flat. |
+| Stack headroom | `Reader Stack Free`, `DSP Stack Free` (bytes) | Lowest in 24 h: reader 4,096 B of 6,144; DSP 7,792 B of 8,192 |
+| Measured rate per band | `Effective Sample Rate` while on each band | 433.92 MHz: 248,887-250,261 S/s (569 readings). 915 MHz: 2,046,948-2,048,356 S/s (576 readings). |
+| Deaf time per band hop | `tests/hw_smoke.py` report (from samples and uptime) | 1.4 s per 433↔915 hop, 4.6 % of air time at 30 s dwells (24 h). A full cycle takes 62.9 s, not 60. |
+
+### Soak run 1 (2026-12-04)
+
+Firmware `rf-receiver`, ESPHome 2026.11.0, 30 s dwells. Started 20 minutes after boot and ran 24 hours.
+
+- **Exit criterion met:** 0 dropped samples, 0 USB overruns, no reboots.
+- **Heap:** flat. 60 of 1,441 readings show about 98 KB more free (up to 495,176 B). They land in a hop, while the stream is stopped. 4.2 % of readings is close to the 4.6 % of time spent hopping. Most likely the driver frees its USB transfer buffers while stopped. Not a leak.
+- **3 stream restarts**, each between two 60 s readings, at 10.2, 16.3 and 17.6 h. All three were at band hops, from the hop timing in the CSV. A hop normally lands 31.3-31.4 s (to 433) or 31.5-31.6 s (to 915) after the one before: the 30 s dwell plus the hop. Restarts 1 and 3 were on a 433 → 915 hop that took exactly 1.0 s longer, the only two all day. The stream start at 915 MHz most likely failed once and the immediate retry worked. Restart 2 was on the one 915 → 433 hop of the day that took 0.2 s longer. A restart in the middle of a dwell would show: it restarts that dwell, adding up to 30 s. None did. Total cost: about 2 s of air time in a day. The firmware logged the reasons, but this run's monitor did not capture them.
+- **1 API drop** at 58 min: "Connection reset by peer", from the puck's side. The monitor reconnected within seconds, and nothing else happened at that time. The cause is unknown and it did not repeat.
+
+Soak monitor output and CSV: kept by the owner.
 
 ## Bench procedure
 
@@ -209,11 +220,9 @@ For Seattle:
 
 ## Open items
 
-- Soak run 1 (started 2026-12-04, ESPHome 2026.11.0). At 17.6 h: 0 dropped samples, 0 USB overruns, no reboots. But the stream restarted 3 times (at 10.2 h, 16.3 h and 17.6 h) and the API connection dropped once (at 58 min, reset by the puck). The firmware logs each restart's reason as a warning, but that version of the soak monitor did not listen, so the cause is unknown. The monitor now prints the puck's warnings. Run 2 finds the cause.
-
+- Why a stream start sometimes fails at a hop (about 3 in 2,700 hops). Soak run 2, with the updated monitor, prints the firmware's reason. It recovers on its own, so this does not block Phase 3. Same-rate hops (below) should avoid it, because they do not restart the stream.
 - Two silicon variants exist. Which one is on the bench decides `engineering_sample`.
 - PSRAM: the vendor page says "Octal". ESPHome runs the P4's in-package PSRAM in hex mode, which worked on the Waveshare board with the same chip. Confirm in the boot log.
-- Band hops cost air time. Moving between 433.92 MHz (250 kS/s) and 915 MHz (2048 kS/s) changes the sample rate, which stops and restarts the stream: about 2.8 s deaf per hop in the smoke test, 8.6 % of the time at 30 s dwells. The soak measures it over a day. Ways to cut it, for Phase 2: longer dwells, or the same rate on both bands so a hop is an in-place retune.
-- The bench firmware was built with ESPHome 2026.11.0, not the pinned 2026.10.2. The 2026-11-24 re-check found no RF/IR API change in 2026.11.0. Move the pin to 2026.11.0 once the soak passes on it.
+- Band hops cost air time. Moving between 433.92 MHz (250 kS/s) and 915 MHz (2048 kS/s) changes the sample rate, which stops and restarts the stream: 1.4 s deaf per hop over 24 hours, 4.6 % of the time at 30 s dwells. The smoke test's 2.8 s was an estimate from 5 minutes. Ways to cut it, for Phase 3: longer dwells, or the same rate on both bands so a hop is an in-place retune. One catch: at 2048 kS/s the demodulator's filters are 8 times wider on 433.92 MHz, so weak 433 remotes get harder to hear unless the firmware decimates first. Phase 3 measures it.
 - With nothing connected to its API for 15 minutes, the firmware reboots (`api: reboot_timeout`). That is standard ESPHome behaviour. Add the puck to Home Assistant so it does not cycle when no test is running.
 - No automatic reboot exists for a reader task stuck inside a driver call. The hub flags it as an error after 2 minutes. Whether to add a reboot there is a decision for after the soak.

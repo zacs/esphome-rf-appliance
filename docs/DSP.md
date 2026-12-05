@@ -90,7 +90,7 @@ Every OOK device reaches HA; no FSK device does. `captures.txt` records that exp
 
 ### Firmware
 
-The DSP files compile in the M5 example with ESPHome 2026.10.2 and ESP-IDF 6.1.0, with no warnings. Nothing calls them yet, so the image is unchanged.
+The DSP files compile in the M5 example with ESP-IDF 6.1.0 and no warnings, on ESPHome 2026.10.2 and again on 2026.11.0. Nothing calls them yet, so they add nothing to the image.
 
 ## Running the tests
 

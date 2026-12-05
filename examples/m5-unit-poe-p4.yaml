@@ -17,7 +17,7 @@ substitutions:
 esphome:
   name: ${name}
   friendly_name: ${friendly_name}
-  min_version: 2026.10.2
+  min_version: 2026.11.0
 
 esp32:
   variant: esp32p4

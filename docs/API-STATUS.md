@@ -21,7 +21,7 @@ Every claim below was checked in source at the commit in the pin table. File and
 | Home Assistant core | `dev` at `6d60348abcce14040dbce48ce38e38a5c2ceb6fc` | Merge of core#189484, 2026-11-02. Version `2026.12.0.dev0` (`homeassistant/const.py:24-26`). Re-checked on `dev` `112e354` (2026-11-24): RF code unchanged. |
 | Home Assistant core, last release | `2026.11.0` at `74cf5a49c63ed8d4d87717844bf14f79c28c9cea` | Has the generic receiver entity, but **not** the ESPHome receiver. |
 | aioesphomeapi | `v46.25.0` at `696f12f277651e43b60874e8745dd8945850d92d` | The version HA pins (`homeassistant/components/esphome/manifest.json:22`). |
-| ESPHome | `2026.10.2` at `9a78022ded2285861f10de50168a0aa71e2a4322` | Current stable. Proposed pin. |
+| ESPHome | `2026.11.0` at `1feda1bcaa861a5f2e933f2c65d599e44f4b132b` | Soaked for 24 hours on the puck (`docs/M5-BRINGUP.md`). Was `2026.10.2` at `9a78022` until 2026-12-05. `2026.11.2` is out; moving to it needs the config tests, a compile and a smoke test. |
 | ESPHome, checked for drift | `2026.11.0b2` at `3cfe8231c72c4aa787f89b6352bdd77b05dfd56b`, `dev` at `d8d485d11c3b0e22bc32f409073cafcab2b7fc4c` | See [ESPHome drift](#esphome-drift). |
 | ESP-IDF | `v6.1` at `fff9895c82d744c7237be8847347bdd1b07c6643` | Proposed. Fallback `v5.5.6` at `880a203ae603d08a94d06aa01e0d6761958e5e9e`. To confirm with the first compile. |
 | esp_rtl_sdr | `davidcoulson/esp-rtl-sdr` tag `v0.9.4-dc.1` = `78d420d188971c941e211904e214678073e16d8d` | The fork esphome-rtl433 pins. Pin by SHA, not tag. |
@@ -262,7 +262,7 @@ After word that RF receiving is "officially in HA" (core#186686):
 - ESPHome: `2026.11.0` is branched (`release` at `1feda1b`) but not tagged. Through `2026.11.0b7` and `dev` at `a2e467e`, the RF/IR messages in `api.proto` are unchanged, and so is every call our component uses. That covers the `RadioFrequency` base, `set_supports_receiver`, `on_receive` and the vector constructor of `RemoteReceiveData`. Two things to respect in Phase 3, both from 2026.11:
   - A receiver entity must not be `internal`. Internal entities no longer send receive events.
   - Entity keys must be unique across IR and RF entities. One receiver per band means each needs its own name.
-- No code change needed. Stay on ESPHome 2026.10.2 until 2026.11.0 is tagged, then bump it with a recompile and the config tests.
+- No code change needed. Stay on ESPHome 2026.10.2 until 2026.11.0 is tagged, then bump it with a recompile and the config tests. Done 2026-12-05, after the soak: config tests and compile pass on 2026.11.0.
 
 ## Not checked
 
