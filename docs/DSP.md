@@ -31,7 +31,8 @@ The bridge defaults are starting points. Each is a YAML option on the receiver (
 
 | Setting | Default | Why |
 | --- | --- | --- |
-| Minimum pulses | 10 | Noise makes 1-5 pulse packages. The shortest useful remote frame here has 12 or more. |
+| Glitch filter | 20 µs | Added after the first run on the puck. At 2048 kS/s the detector's 10-sample floor is only 4.9 µs, and carriers with 5-14 µs dropouts came through as many-pulse bursts. The filter merges anything shorter into the element before it. The Neptune R900 capture (25 µs gaps) still passes. |
+| Minimum pulses | 10 | Noise makes 1-5 pulse packages. The shortest useful remote frame here has 12 or more. Counted after the glitch filter. |
 | Minimum SNR | off | The package SNR is unreliable right after a hop or restart. The noise estimate then learns from whatever is on air: the Oregon Scientific capture reads -1 dB yet decodes fine. The detector already demands 9 dB at detection. |
 | Maximum length | 2048 timings, then **cut** (ending on a pulse) | A doorbell (Byron BY101) sends 1050 pulses in one package. Cutting keeps its first frames; dropping would lose the press. The detector caps a package at 1200 pulses anyway. |
 | Dedupe | 1 s window, timings within 25 % or 100 µs | Remotes repeat each frame 4-10 times as separate packages. A held button forwards about once a second. |
@@ -90,7 +91,7 @@ Every OOK device reaches HA; no FSK device does. `captures.txt` records that exp
 
 ### Firmware
 
-The DSP files compile in the M5 example with ESP-IDF 6.1.0 and no warnings, on ESPHome 2026.10.2 and again on 2026.11.0. With the receivers wired in (2026-12-06), the image is 649,004 bytes and static internal RAM 87,744 bytes (15 %). The DSP's working state, about 60 KB for two bands, is allocated at boot in internal RAM.
+The DSP files compile in the M5 example with ESP-IDF 6.1.0 and no warnings, on ESPHome 2026.10.2 and again on 2026.11.0. With the receivers wired in (2026-12-06), the image is 649,004 bytes and static internal RAM 87,744 bytes (15 %). Built with `-O2` (`compiler_optimization: PERF`, as the example now does): 746,894 bytes and 94,014 bytes (16 %), still no warnings. The DSP's working state, about 60 KB for two bands, is allocated at boot in internal RAM.
 
 ## Running the tests
 
@@ -140,4 +141,4 @@ Done 2026-12-06 (`docs/RECEIVER.md`):
 
 Still open:
 
-- **DSP CPU on the P4 at 2048 kS/s.** On a PC the pipeline takes 16 ns per sample (33 cycles at 2.1 GHz). The P4 number comes from the DSP Load sensor. The FM discriminator runs on every sample. If it is tight, options are squelch (skip quiet chunks) or running FM only when needed.
+- **DSP CPU on the P4 at 2048 kS/s.** First run (`docs/RECEIVER.md`): about 100 % of the core while on 915 MHz, built with `-Os`, and 1-2 % of samples lost. Per sample, the pulse detector and the FM demodulator each take about 40 % of the instructions, and the envelope and AM filter the rest (callgrind on a PC). Two fixes, waiting for a second run: the receiver option `fsk_detection: false` skips the FM demodulator, with the same timings, and the example builds with `-O2`. On a PC together they cut the time per sample from 26.3 ns to 7.5 ns. If that is still not enough, the next options are squelch (skip quiet chunks) or decimating 2048 kS/s before the detector.

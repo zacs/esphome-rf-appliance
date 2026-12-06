@@ -28,6 +28,10 @@ esp32:
   framework:
     type: esp-idf
     version: 6.1.0
+    advanced:
+      # -O2 instead of ESPHome's default -Os, for the whole firmware. The DSP runs about 1.4 times faster, which
+      # 915 MHz at 2048 kS/s needs (docs/RECEIVER.md). The image grows; flash has room.
+      compiler_optimization: PERF
 
 # ESP32-P4NRW32: 32 MB in-package PSRAM. The sample blocks and the driver's pull ring live here.
 psram:
@@ -71,7 +75,7 @@ external_components:
   - source:
       type: git
       url: https://github.com/zacs/esphome-rf-appliance
-      ref: b752b09f6e2c30913a3864d4b87c5f83b34fa826
+      ref: 679ca9aa274cd296472b128c455083e5d2d529de
     components: [rtl_sdr]
 
 # Common-anode RGB LED on PWM: R GPIO17, G GPIO15, B GPIO16. Internal: status only, not an HA entity.
@@ -144,7 +148,7 @@ rtl_sdr:
   dsp_load:
     name: DSP Load
 
-# One receiver entity per band (decision D1a). Bridge settings (min_pulses, dedupe_window, rate_limit, ...)
+# One receiver entity per band (decision D1a). Bridge settings (filter, min_pulses, dedupe_window, rate_limit, ...)
 # keep their defaults here; docs/RECEIVER.md lists them.
 radio_frequency:
   - platform: rtl_sdr
@@ -163,6 +167,9 @@ radio_frequency:
   - platform: rtl_sdr
     name: 915 MHz
     band: 915MHz
+    # No FM demodulator on this band: it costs about 40 % of the DSP time at 2048 kS/s, and there it rarely tells
+    # FSK from OOK anyway. Timings are the same; there is no carrier offset sensor.
+    fsk_detection: false
     forwarded:
       name: 915 MHz Forwarded
     dropped:
@@ -171,8 +178,6 @@ radio_frequency:
       name: 915 MHz Deduped
     ignored:
       name: 915 MHz Ignored
-    carrier_offset:
-      name: 915 MHz Carrier Offset
 
 sensor:
   - platform: internal_temperature

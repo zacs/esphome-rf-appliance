@@ -2,7 +2,7 @@
 
 A receive-only RF hub for Home Assistant's radio frequency platform. An M5Stack Unit PoE-P4 (ESP32-P4) with a NooElec NESDR SMArt v5 RTL-SDR hears OOK bursts on 433.92 MHz and 915 MHz and hands them to Home Assistant as raw timings, through the standard ESPHome integration.
 
-Status: Phase 1 (board bring-up) and Phase 2 (the OOK demodulator and timings bridge, tested on a PC) are done. Phase 3, the receiver entities, is written and compiles; it is waiting for checks on the puck.
+Status: Phase 1 (board bring-up) and Phase 2 (the OOK demodulator and timings bridge, tested on a PC) are done. Phase 3, the receiver entities, has had its first run on the puck; two fixes for 915 MHz wait for a second run ([docs/RECEIVER.md](docs/RECEIVER.md)).
 
 - [docs/API-STATUS.md](docs/API-STATUS.md): pinned upstreams, what was confirmed in source, and the owner's decisions.
 - [docs/M5-BRINGUP.md](docs/M5-BRINGUP.md): board facts, bench procedure and the Phase 1 exit soak.

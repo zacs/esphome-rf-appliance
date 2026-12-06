@@ -1,6 +1,6 @@
 # Receiver (Phase 3)
 
-Status, 2026-12-06: **written, not yet on the puck.** The firmware compiles on ESPHome 2026.11.0 with no warnings. Host tests and config tests pass. The checks below need the puck and a remote.
+Status, 2026-12-06: **first run on the puck done; two fixes waiting for a second run.** The first build streamed both bands and sent a clean 433.92 MHz burst to the API. At 915 MHz the DSP could not keep up, and noise came through as bursts. See [first run](#first-run-2026-12-06). Checks 1-3 below need Home Assistant 2026.12.0 or later.
 
 ## What it does
 
@@ -29,7 +29,9 @@ radio_frequency:
   - platform: rtl_sdr
     name: 433.92 MHz
     band: 433.92MHz          # must be one of the rtl_sdr bands; one receiver per band
-    # Bridge settings, per band. These are the defaults.
+    # Settings, per band. These are the defaults.
+    fsk_detection: true      # the FM demodulator; false saves about 40 % of the DSP time
+    filter: 20us             # glitch filter; 0us = off
     min_pulses: 10
     min_snr: 0               # dB; 0 = off
     max_timings: 2048
@@ -48,7 +50,9 @@ radio_frequency:
 | Option | Default | What it does |
 | --- | --- | --- |
 | `band` | required | The hub band this receiver listens on, by frequency. |
-| `min_pulses` | 10 | Fewer pulses than this is noise: ignored. |
+| `fsk_detection` | true | Runs the FM demodulator. It lets the detector call a package FSK (ignored), and gives the carrier offset. It costs about 40 % of the DSP time. Off: the same timings, no FSK check, no `carrier_offset`. At 2048 kS/s it rarely spots FSK anyway (`docs/DSP.md`), so the example turns it off on 915 MHz. |
+| `filter` | 20 µs | Glitch filter. A pulse or gap shorter than this merges into the one before it, as a receiver holds its level through a glitch. The detector's own floor is 10 samples: 40 µs at 250 kS/s, so this changes nothing there, but only 4.9 µs at 2048 kS/s. Up to 1000 µs; 0 = off. |
+| `min_pulses` | 10 | Fewer pulses than this, after the glitch filter, is noise: ignored. |
 | `min_snr` | 0 (off) | Weaker than this is ignored. Off because the SNR reads low right after a hop (`docs/DSP.md`). |
 | `max_timings` | 2048 | Longer bursts are cut, ending on a pulse. Up to 2399. |
 | `dedupe_window` | 1 s | A burst that matches one of the last 8 forwarded on this band, within this window, is not forwarded again. |
@@ -70,15 +74,15 @@ All are diagnostic entities. Counters count since boot and update once a minute.
 | `forwarded` | enabled | Bursts sent to Home Assistant. |
 | `dropped` | enabled | Bursts lost to the rate limit or a full burst queue. Should stay near 0. |
 | `deduped` | disabled | Repeats not sent again. Remotes repeat each frame 4-10 times. |
-| `ignored` | disabled | Packages below `min_pulses` or `min_snr`, or FSK. Noise lands here. |
-| `carrier_offset` | disabled | kHz from the band centre, averaged over the last minute's forwarded bursts. Rough: good for "where in the band", not a measurement (`docs/DSP.md`). Only updates in a minute with a burst. |
+| `ignored` | disabled | Packages below `min_pulses` (after the glitch filter) or `min_snr`, or FSK. Noise lands here. |
+| `carrier_offset` | disabled | kHz from the band centre, averaged over the last minute's forwarded bursts. Rough: good for "where in the band", not a measurement (`docs/DSP.md`). Only updates in a minute with a burst. Needs `fsk_detection: true`. |
 | `dsp_load` (hub) | disabled | Share of wall time the DSP task spent on samples over the last minute, in %. |
 
 With `logger: level: DEBUG`, the hub logs each band's breakdown once a minute: forwarded (truncated), deduped, ignored, dropped (rate cap, queue full). The example runs at INFO, so this is off.
 
 ## Checks on the puck
 
-Flash `examples/m5-unit-poe-p4.yaml`. Add the device to Home Assistant 2026.12.0 or later.
+Flash `examples/m5-unit-poe-p4.yaml`. Add the device to Home Assistant 2026.12.0 or later. On 2026.11.x the ESPHome integration skips receive-only radio frequency entities, so checks 1-3 show nothing: `radio_frequency/list` returns empty lists. The diagnostics and the smoke test (checks 4 and 5) work on any version.
 
 These replace "online under Settings > Connectivity > Radio frequency" (D3a). That panel lists transmitters only, for every receive-only device.
 
@@ -98,7 +102,7 @@ These replace "online under Settings > Connectivity > Radio frequency" (D3a). Th
    ```
 
    It now also checks the receiver entities: one per band, receive only, OOK, the right range. Press remotes while it runs. It prints each burst it gets, with the first timings, from the same `InfraredRFReceiveEvent` messages HA gets. With `--csv`, every burst's full timings are saved. Want: PASS.
-5. **DSP load at 2048 kS/s.** Enable "DSP Load" in HA. Read it after a minute on 915 MHz and after a minute on 433.92 MHz. Also watch "Dropped Samples": if the DSP cannot keep up, the block pool fills and that counter moves. Expect 915 MHz to cost about 8 times what 433.92 MHz costs. On a PC, the pipeline takes 16 ns per sample (33 cycles at 2.1 GHz), 3 % of a core at 2048 kS/s. The P4 number has to be measured.
+5. **DSP load at 2048 kS/s.** Enable "DSP Load" in HA, or read `dsp_load` in the smoke test report. It is a one-minute average, so it mixes the two bands. Watch "Dropped Samples" too: if the DSP cannot keep up, the block pool fills and that counter moves. Want: Dropped Samples does not move. First run: 52-55 % average, which means about 100 % while on 915 MHz, and samples dropped (see below).
 
 Waiting for decision D4 (an RF receiver consumer in HA core). Neither can run in stock HA today:
 
@@ -106,6 +110,38 @@ Waiting for decision D4 (an RF receiver consumer in HA core). Neither can run in
 - Timings match a reference capture within 10 % per pulse.
 
 The smoke test is the closest stand-in. It sees the same message HA's ESPHome integration gets, and HA adds nothing between that message and a subscriber (`docs/API-STATUS.md`). For a reference, record the remote with `rtl_sdr` and run `tests/dsp/build/rsdr_replay` on it (`docs/DSP.md`, "Your own captures").
+
+## First run (2026-12-06)
+
+Firmware built 2026-12-06 09:22 from `b752b09`, Home Assistant 2026.11.3, 5-minute smoke test after 18 minutes of uptime.
+
+Good:
+
+- Both bands streamed at the right rates (250.0 and 2047.9 kS/s). No USB overruns, no stream restarts. Hops cost about 1.0 s each.
+- A 433.92 MHz device sent a clean 279-timing burst about every 121 s: timings of about 160-220 µs and 1,530 µs. Carrier offset +3 to +5 kHz.
+- DSP stack: 11,428 B of 12,288 B free.
+
+Two problems, both at 915 MHz:
+
+1. **The DSP could not keep up at 2048 kS/s.** DSP load averaged 52-55 % over each minute. 433.92 MHz costs about an eighth as much per second, so that is about 100 % while on 915 MHz. Dropped Samples rose by 0.6-1.1 million a minute, about 1-2 % of what 915 MHz delivers. The firmware warned "Lost samples" each minute. USB overruns stayed at 0, so the loss is in the DSP's block pool, not the USB link.
+2. **Noise came through as bursts.** 9 forwarded in the 5 minutes (23 since boot). In all of them, gaps of 5-14 µs cut pulses of 7 µs to 15 ms: `+81 -9 +2335 -8 +15146 -5 +4535 ...`. Carrier offset about -300 kHz (914.7 MHz). No remote makes gaps that short. The detector's 10-sample floor is 40 µs at 250 kS/s, but only 4.9 µs at 2048 kS/s, so at 915 MHz these got through. Another 67 packages were ignored as too short.
+
+Fixes, in the next build:
+
+- **Glitch filter**, `filter`, 20 µs by default. It merges any pulse or gap shorter than that into the one before it. Each of those bursts becomes one long pulse, then is ignored as too short. The Neptune R900 water meter capture at 2048 kS/s (25 µs gaps) still forwards. At 250 kS/s nothing changes.
+- **`fsk_detection: false` on 915 MHz** in the example. The FM demodulator is about 40 % of the DSP's work, and at 2048 kS/s it did not tell this noise from OOK. Timings are the same with it off (`tests/dsp/test_pipeline.c`, `test_skip_fm`).
+- **`compiler_optimization: PERF`** in the example: the firmware builds with `-O2` instead of `-Os`.
+
+On a PC, at 2048 kS/s, per sample:
+
+| Build | FM on | FM off |
+| --- | --- | --- |
+| `-Os` (first run) | 26.3 ns | 14.8 ns |
+| `-O2` (next build) | 17.0 ns | 7.5 ns |
+
+So the 915 MHz load should fall to about a third of the first run's, roughly 30-40 % of the core. That is an estimate from a PC; the next run measures it.
+
+Also seen: free internal heap read 302-320 KB, against 397 KB in the Phase 1 soak. The DSP's working state accounts for about 60 KB of that. It fell 17 KB over the 5 minutes, which is too short to call; a one-hour run with `--csv` will show whether it is flat.
 
 ## Limits
 
@@ -117,7 +153,8 @@ The smoke test is the closest stand-in. It sees the same message HA's ESPHome in
 ## Tuning
 
 - `dropped` moves: raise `rate_limit` or `rate_burst` if the traffic is real. A full burst queue (8 slots, emptied 4 per loop pass) shows up here too, and in the hub's DEBUG log as "queue full".
-- Too much noise forwarded: raise `min_pulses`, or set `min_snr` to 6-10 dB and watch `ignored`.
+- Too much noise forwarded: look at its timings in the smoke test. Very short gaps or pulses: raise `filter`. Otherwise raise `min_pulses`, or set `min_snr` to 6-10 dB, and watch `ignored`.
+- A real remote is ignored at 2048 kS/s: its shortest pulse or gap may be under `filter`. Lower it.
 - A remote is heard as two presses: lengthen `dedupe_window`, or widen `dedupe_tolerance`.
 - Long frames cut short: raise `max_timings`. The detector stops at 1200 pulses anyway.
 
