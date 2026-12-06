@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Hardware smoke test and soak monitor for the RF puck (Phase 1).
+"""Hardware smoke test and soak monitor for the RF puck.
 
 Connects to a running puck over the ESPHome native API, the same way Home Assistant does, and watches the
 rtl_sdr hub's diagnostics. It never changes anything on the device.
@@ -14,15 +14,18 @@ The API key can also come from RF_PUCK_API_KEY. Bands default to the example's
 (433.92 MHz at 250 kS/s, 915 MHz at 2048 kS/s); pass --band FREQ_MHZ:RATE once per band otherwise.
 
 Checks:
-  - every sensor, binary sensor and text sensor is a diagnostic (Phase 1 has no other entities)
+  - every sensor, binary sensor and text sensor is a diagnostic
+  - one radio frequency receiver entity per band: receive only, OOK, range = centre +/- half the sample rate
+    (--no-receivers for Phase 1 firmware, which has none)
   - the dongle is connected and the stream runs on every configured band
   - each sample-rate reading is within 2% of a configured band's rate
   - dropped samples, USB overruns and stream restarts do not move
   - the device does not reboot (uptime never goes back) and the connection does not drop
   - free internal heap stays flat (end within 2% of start; soak only)
 It also prints the device's own warnings and errors as they happen (--log-level), so a counter that moves comes
-with the firmware's reason. `docker stop` or Ctrl-C ends a run early and still prints the readings; a run stopped
-early fails.
+with the firmware's reason. Every burst a receiver sends is printed with its timings (--bursts) and saved in the
+CSV: the same InfraredRFReceiveEvent messages Home Assistant gets. `docker stop` or Ctrl-C ends a run early and
+still prints the readings; a run stopped early fails.
 Exit code 0 on pass, 1 on fail. Requires aioesphomeapi; tests/Dockerfile runs it in a container instead
 (see docs/M5-BRINGUP.md, steps 3 and 5).
 """
@@ -43,6 +46,8 @@ from aioesphomeapi import (
     BinarySensorState,
     EntityCategory,
     LogLevel,
+    RadioFrequencyCapability,
+    RadioFrequencyInfo,
     SensorInfo,
     SensorState,
     TextSensorInfo,
@@ -66,7 +71,10 @@ ROLES = {
     "cpu_load_core_1": "cpu1",
     "chip_temperature": "temp",
     "uptime": "uptime",
+    "dsp_load": "dsp_load",
 }
+# Receiver diagnostics: "<receiver name>_<kind>" object ids, e.g. 433_92_mhz_dropped
+RX_KINDS = ("forwarded", "deduped", "ignored", "dropped", "carrier_offset")
 REQUIRED = ["dongle", "dropped", "overruns", "restarts", "band", "rate", "heap"]
 LOG_LEVELS = {
     "none": None,
@@ -113,6 +121,8 @@ class Monitor:
         self.reboots = 0
         self.disconnects = 0
         self.device_logs = 0
+        self.receivers = {}  # key -> RadioFrequencyInfo
+        self.bursts = {}  # receiver name -> bursts received over the API
         self.stopped_early_at = None  # elapsed s, when the run was stopped before --duration
         self.problems = []
         self.notes = []
@@ -128,10 +138,17 @@ class Monitor:
             if entity.entity_category != EntityCategory.DIAGNOSTIC:
                 missing_category.append(entity.name)
             role = ROLES.get(object_id) or ROLES.get(slug(entity.name))
+            if role is None:
+                match = re.fullmatch(rf"(.+)_({'|'.join(RX_KINDS)})", object_id)
+                if match:
+                    role = f"rx:{match.group(1)}:{match.group(2)}"
             if role:
                 self.roles[entity.key] = role
         if missing_category:
             self.problems.append(f"not diagnostic: {', '.join(missing_category)}")
+        self.receivers = {e.key: e for e in entities if isinstance(e, RadioFrequencyInfo)}
+        if not self.args.no_receivers:
+            self.check_receivers()
         found = set(self.roles.values())
         absent = [role for role in REQUIRED if role not in found]
         if absent:
@@ -167,11 +184,45 @@ class Monitor:
             self.pair_samples(role, value)
         if role in ("dropped", "overruns", "restarts") and role in self.last and value != self.last[role]:
             print(f"[{elapsed:8.0f} s] {role} moved: {self.last[role]} -> {value}")
+        if role.startswith("rx:") and role.endswith(":dropped") and role in self.last and value != self.last[role]:
+            print(f"[{elapsed:8.0f} s] {role} moved: {self.last[role]} -> {value} (rate cap or full queue)")
         self.first.setdefault(role, value)
         self.last[role] = value
         if isinstance(value, (int, float)) and not isinstance(value, bool):
             self.min[role] = min(self.min.get(role, value), value)
             self.max[role] = max(self.max.get(role, value), value)
+
+    def check_receivers(self):
+        """One receive-only OOK receiver per band, with the band's range (decision D1a)."""
+        for freq_mhz, rate in self.args.band:
+            centre = round(freq_mhz * 1e6)
+            want = (centre - rate // 2, centre + rate // 2)
+            found = [r for r in self.receivers.values() if (r.frequency_min, r.frequency_max) == want]
+            if len(found) != 1:
+                ranges = sorted((r.frequency_min, r.frequency_max) for r in self.receivers.values())
+                self.problems.append(f"want one receiver for {want[0]}-{want[1]} Hz, found {len(found)} (ranges {ranges})")
+                continue
+            rx = found[0]
+            if rx.capabilities != RadioFrequencyCapability.RECEIVER:
+                self.problems.append(f"{rx.name}: capabilities {rx.capabilities!r}, want RECEIVER only")
+            if not rx.supported_modulations & 1:
+                self.problems.append(f"{rx.name}: OOK not in supported modulations ({rx.supported_modulations})")
+            self.bursts.setdefault(rx.name, 0)
+        if len(self.receivers) != len(self.args.band):
+            self.problems.append(f"{len(self.receivers)} radio frequency entities, want {len(self.args.band)}")
+
+    def on_rf(self, event):
+        elapsed = time.monotonic() - self.started
+        rx = self.receivers.get(event.key)
+        name = rx.name if rx else f"key {event.key}"
+        self.bursts[name] = self.bursts.get(name, 0) + 1
+        timings = " ".join(f"{t:+d}" for t in event.timings)
+        if self.args.bursts == "print":
+            head = " ".join(f"{t:+d}" for t in event.timings[:12])
+            more = " ..." if len(event.timings) > 12 else ""
+            print(f"[{elapsed:8.0f} s] burst on {name}: {len(event.timings)} timings: {head}{more}")
+        if self.csv_writer:
+            self.csv_writer.writerow([f"{elapsed:.1f}", "burst", f"{name}: {timings}"])
 
     def on_log(self, msg):
         elapsed = time.monotonic() - self.started
@@ -245,12 +296,13 @@ class Monitor:
 
     def report(self):
         print("\nReadings (first / last / min / max):")
+        width = max([14] + [len(role) for role in self.last])
         for role in sorted(self.last):
             first, last = self.first[role], self.last[role]
             if isinstance(last, (int, float)) and not isinstance(last, bool):
-                print(f"  {role:14} {first:>14.1f} {last:>14.1f} {self.min[role]:>14.1f} {self.max[role]:>14.1f}")
+                print(f"  {role:{width}} {first:>14.1f} {last:>14.1f} {self.min[role]:>14.1f} {self.max[role]:>14.1f}")
             else:
-                print(f"  {role:14} {first!s:>14} {last!s:>14}")
+                print(f"  {role:{width}} {first!s:>14} {last!s:>14}")
         print(f"  bands seen: {', '.join(sorted(self.bands_seen)) or 'none'}")
         for label in sorted(self.band_rates):
             rates = self.band_rates[label]
@@ -263,6 +315,11 @@ class Monitor:
             )
         if self.args.log_level != "none":
             print(f"  device log lines at {self.args.log_level} or worse: {self.device_logs}")
+        for name in sorted(self.bursts):
+            print(f"  bursts received from {name}: {self.bursts[name]}")
+        for role in sorted(r for r in self.last if r.startswith("rx:") and r.endswith(":dropped")):
+            if self.last[role] != self.first[role]:
+                self.notes.append(f"{role} moved {self.first[role]:.0f} -> {self.last[role]:.0f}: raise rate_limit if real")
         for note in self.notes:
             print(f"  note: {note}")
 
@@ -322,6 +379,7 @@ async def run(args) -> int:
                 monitor.classify(entities)
                 classified = True
             client.subscribe_states(monitor.on_state)
+            client.subscribe_infrared_rf_receive(monitor.on_rf)
             if LOG_LEVELS[args.log_level] is not None:
                 client.subscribe_logs(monitor.on_log, log_level=LOG_LEVELS[args.log_level])
             await wait_any([stopped, finish], deadline - time.monotonic())
@@ -360,6 +418,10 @@ def main():
     parser.add_argument(
         "--log-level", choices=list(LOG_LEVELS), default="warn", help="print device logs at this level or worse"
     )
+    parser.add_argument(
+        "--bursts", choices=["print", "count"], default="print", help="print each received burst, or only count them"
+    )
+    parser.add_argument("--no-receivers", action="store_true", help="Phase 1 firmware: no receiver entities to check")
     parser.add_argument(
         "--dwell", type=parse_duration, default=parse_duration("30s"), help="each band's dwell (for the hop estimate)"
     )
