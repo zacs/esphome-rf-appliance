@@ -20,7 +20,7 @@ Home Assistant            ESPHome integration -> radio frequency receiver entity
 - A hop or stream restart flushes the package in progress on the band it came from, then restarts the front end at the new band's rate (`rtl_sdr_pipeline.h`).
 - The loop never waits on the DSP. The DSP never waits on the loop: with no free slot, the burst is dropped and counted.
 
-Needs **Home Assistant 2026.12.0 or later**. The ESPHome receiver mapping is not in 2026.11. 2026.12.0 is in beta (`docs/API-STATUS.md`).
+Needs **Home Assistant 2026.12.0 or later** (released 2026-12-02). The ESPHome receiver mapping is not in 2026.11 (`docs/API-STATUS.md`).
 
 ## YAML
 

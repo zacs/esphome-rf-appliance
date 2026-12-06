@@ -19,7 +19,8 @@ Every claim below was checked in source at the commit in the pin table. File and
 | Upstream | Pin | Notes |
 | --- | --- | --- |
 | Home Assistant core | `dev` at `6d60348abcce14040dbce48ce38e38a5c2ceb6fc` | Merge of core#189484, 2026-11-02. Version `2026.12.0.dev0` (`homeassistant/const.py:24-26`). Re-checked on `dev` `112e354` (2026-11-24): RF code unchanged. |
-| Home Assistant core, last release | `2026.11.0` at `74cf5a49c63ed8d4d87717844bf14f79c28c9cea` | Has the generic receiver entity, but **not** the ESPHome receiver. |
+| Home Assistant core, release | `2026.12.0` at `7574142344f54a1d052918c7ecb7c5172f2a7dcb` | Released 2026-12-02. First release with the ESPHome receiver. RF code identical to `dev` `6d60348` (re-check 2026-12-06). |
+| Home Assistant core, previous release | `2026.11.0` at `74cf5a49c63ed8d4d87717844bf14f79c28c9cea` | Has the generic receiver entity, but **not** the ESPHome receiver. |
 | aioesphomeapi | `v46.25.0` at `696f12f277651e43b60874e8745dd8945850d92d` | The version HA pins (`homeassistant/components/esphome/manifest.json:22`). |
 | ESPHome | `2026.11.0` at `1feda1bcaa861a5f2e933f2c65d599e44f4b132b` | Soaked for 24 hours on the puck (`docs/M5-BRINGUP.md`). Was `2026.10.2` at `9a78022` until 2026-12-05. `2026.11.2` is out; moving to it needs the config tests, a compile and a smoke test. |
 | ESPHome, checked for drift | `2026.11.0b2` at `3cfe8231c72c4aa787f89b6352bdd77b05dfd56b`, `dev` at `d8d485d11c3b0e22bc32f409073cafcab2b7fc4c` | See [ESPHome drift](#esphome-drift). |
@@ -40,7 +41,7 @@ Every claim below was checked in source at the commit in the pin table. File and
 
 - Merged 2026-11-02 as `6d60348` onto `dev`, which is `2026.12.0.dev0` (`homeassistant/const.py:24-26`).
 - `2026.11.0` does not contain it. Its `esphome/radio_frequency.py` has no receiver class.
-- First release that will carry it: **2026.12.0**. Use a `dev` build until then.
+- First release that carries it: **2026.12.0**, released 2026-12-02.
 - Docs PRs: home-assistant.io#49508 (receivers in the Radio frequency page, merged 2026-10-23) and home-assistant.io#50031 ("Add RF receivers to ESPHome", merged 2026-11-02).
 
 ### Capability flags
@@ -281,7 +282,7 @@ ESPHome `2026.11.0`, the pin. Every call the receiver uses is where Phase 0 foun
 
 ESPHome `2026.12.0b1`: the radio_frequency files are unchanged. `ir_rf_base.cpp` now sends `get_entity_key()` and a span. `RemoteReceiveData` gains a `RawTimingsView` constructor and keeps the vector one. Our code compiles on both. Stay on `2026.11.0`.
 
-Home Assistant `2026.12.0b7` at `1ce3458e` (`homeassistant/const.py:24-26`). 2026.12.0 is not out yet.
+Home Assistant `2026.12.0b7` at `1ce3458e` (`homeassistant/const.py:24-26`), then the release `2026.12.0` at `7574142` (2026-12-02). From b7 to the release, only the version number changed: `radio_frequency/`, `esphome/radio_frequency.py` and `esphome/manifest.json` are identical. Line references below hold for both.
 
 - `EsphomeRadioFrequencyReceiverEntity` is in it (`esphome/radio_frequency.py:83`). It subscribes at `:110`, filters on key and device_id at `:129-130`, and builds the signal at `:134`. Same as our `dev` pin.
 - A RECEIVER flag still picks the receiver class (`esphome/radio_frequency.py:138-148`).
