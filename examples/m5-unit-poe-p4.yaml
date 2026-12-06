@@ -1,7 +1,7 @@
 # RF puck: M5Stack Unit PoE-P4 + NooElec NESDR SMArt v5, receive only.
 #
-# Phase 1 (board bring-up): the rtl_sdr hub streams both bands and counts samples. There is no
-# radio frequency receiver entity yet; that is Phase 3. See docs/M5-BRINGUP.md.
+# The rtl_sdr hub hops between 433.92 MHz and 915 MHz. Each band has a radio frequency receiver entity:
+# OOK bursts heard on it go to Home Assistant as raw timings (HA 2026.12.0 or later). See docs/RECEIVER.md.
 #
 # Before the first flash:
 #   1. esptool chip_id         -> chip revision. Below v3.0 (Unit PoE-P4, SKU U213): engineering_sample: "true".
@@ -71,7 +71,7 @@ external_components:
   - source:
       type: git
       url: https://github.com/zacs/esphome-rf-appliance
-      ref: 3aa76cbb7358cdf9bc8b9baa542b860708445d16
+      ref: b752b09f6e2c30913a3864d4b87c5f83b34fa826
     components: [rtl_sdr]
 
 # Common-anode RGB LED on PWM: R GPIO17, G GPIO15, B GPIO16. Internal: status only, not an HA entity.
@@ -113,7 +113,7 @@ rtl_sdr:
   usb_buffer: 1MB
   status_light: status_rgb
   update_interval: 60s
-  # Diagnostics. The Phase 1 exit reads dropped_samples and usb_overruns.
+  # Diagnostics. The soak reads dropped_samples and usb_overruns.
   dongle:
     name: Dongle
   dropped_samples:
@@ -141,6 +141,38 @@ rtl_sdr:
     name: CPU Load Core 0
   cpu_load_core1:
     name: CPU Load Core 1
+  dsp_load:
+    name: DSP Load
+
+# One receiver entity per band (decision D1a). Bridge settings (min_pulses, dedupe_window, rate_limit, ...)
+# keep their defaults here; docs/RECEIVER.md lists them.
+radio_frequency:
+  - platform: rtl_sdr
+    name: 433.92 MHz
+    band: 433.92MHz
+    forwarded:
+      name: 433.92 MHz Forwarded
+    dropped:
+      name: 433.92 MHz Dropped
+    deduped:
+      name: 433.92 MHz Deduped
+    ignored:
+      name: 433.92 MHz Ignored
+    carrier_offset:
+      name: 433.92 MHz Carrier Offset
+  - platform: rtl_sdr
+    name: 915 MHz
+    band: 915MHz
+    forwarded:
+      name: 915 MHz Forwarded
+    dropped:
+      name: 915 MHz Dropped
+    deduped:
+      name: 915 MHz Deduped
+    ignored:
+      name: 915 MHz Ignored
+    carrier_offset:
+      name: 915 MHz Carrier Offset
 
 sensor:
   - platform: internal_temperature
