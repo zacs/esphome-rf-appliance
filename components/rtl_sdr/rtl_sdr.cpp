@@ -17,8 +17,13 @@ static const char *const TAG = "rtl_sdr";
 
 // Reader task. It mostly waits on the driver's pull ring; 6 KB leaves room for the driver's error paths.
 static constexpr uint32_t READER_STACK = 6144;
-// DSP task. Phase 1 only counts; Phase 2's pulse detector keeps its large buffers off the stack.
-static constexpr uint32_t DSP_STACK = 8192;
+// DSP task. The pipeline keeps its large buffers on the heap; the stack holds call frames only.
+static constexpr uint32_t DSP_STACK = 12288;
+// Forwarded bursts waiting for the loop. The bridge's rate cap (2 per second per band by default) keeps this far
+// from full; a full pool drops the burst and counts it.
+static constexpr uint8_t BURST_SLOTS = 8;
+// Bursts handed to receivers per loop pass, so a backlog cannot hold up the loop
+static constexpr int BURSTS_PER_LOOP = 4;
 // One driver read waits at most this long, so the reader can notice unplug and error events
 static constexpr uint32_t READ_TIMEOUT_MS = 200;
 // No samples for this long while streaming means the stream is dead
@@ -32,12 +37,54 @@ static inline int64_t now_us() { return esp_timer_get_time(); }
 
 static uint64_t counter_delta(uint64_t now, uint64_t last) { return now >= last ? now - last : now; }
 
+// The DSP's working state (about 70 KB) goes in internal RAM: it is touched for every sample
+static void *dsp_alloc(size_t size) {
+  void *ptr = heap_caps_calloc(1, size, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
+  if (ptr == nullptr)
+    ptr = heap_caps_calloc(1, size, MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT);
+  return ptr;
+}
+static void dsp_release(void *ptr) { heap_caps_free(ptr); }
+
+static const char *fsk_detector_name(uint8_t detector) {
+  switch (detector) {
+    case RSDR_FSK_MINMAX:
+      return "minmax";
+    case RSDR_FSK_AUTO:
+      return "auto";
+    default:
+      return "classic";
+  }
+}
+
 void RtlSdrHub::add_band(uint32_t frequency_hz, uint32_t sample_rate, uint32_t dwell_ms) {
   Band band;
   band.frequency_hz = frequency_hz;
   band.sample_rate = sample_rate;
   band.dwell_ms = dwell_ms;
+  rsdr_bridge_config_default(&band.bridge);
   this->bands_.push_back(band);
+}
+
+void RtlSdrHub::set_band_bridge(uint8_t band, uint16_t min_pulses, float min_snr_db, uint16_t max_timings,
+                                uint32_t dedupe_window_ms, uint8_t dedupe_tolerance_pct,
+                                uint16_t dedupe_tolerance_us, float rate_limit, uint16_t rate_burst) {
+  if (band >= this->bands_.size())
+    return;
+  rsdr_bridge_config_t &c = this->bands_[band].bridge;
+  c.min_pulses = min_pulses;
+  c.min_snr_db = min_snr_db;
+  c.max_timings = max_timings;
+  c.dedupe_window_ms = dedupe_window_ms;
+  c.dedupe_tolerance_pct = dedupe_tolerance_pct;
+  c.dedupe_tolerance_us = dedupe_tolerance_us;
+  c.rate_limit = rate_limit;
+  c.rate_burst = rate_burst;
+}
+
+void RtlSdrHub::set_band_receiver(uint8_t band, BandReceiver *receiver) {
+  if (band < MAX_BANDS)
+    this->receivers_[band] = receiver;
 }
 
 void RtlSdrHub::setup() {
@@ -77,6 +124,40 @@ void RtlSdrHub::setup() {
   }
   for (uint8_t i = 0; i < this->block_count_; i++)
     xQueueSend(this->free_queue_, &i, 0);
+
+  // The band pipeline: one OOK front end, one timings bridge per band. Timings use the rate the dongle really runs.
+  rsdr_ook_config_t ook;
+  rsdr_ook_config_default(&ook);
+  ook.fsk_detector = static_cast<rsdr_fsk_detector_t>(this->fsk_detector_);
+  ook.alloc = dsp_alloc;
+  ook.release = dsp_release;
+  rsdr_band_config_t band_configs[MAX_BANDS]{};
+  for (size_t i = 0; i < this->bands_.size(); i++) {
+    band_configs[i].center_hz = this->bands_[i].frequency_hz;
+    band_configs[i].sample_rate = this->bands_[i].exact_rate;
+    band_configs[i].bridge = this->bands_[i].bridge;
+    this->burst_capacity_ = std::max<size_t>(this->burst_capacity_, this->bands_[i].bridge.max_timings);
+  }
+  this->pipeline_ = rsdr_pipeline_create(&ook, band_configs, this->bands_.size());
+
+  // Burst pool, DSP task -> loop, in PSRAM
+  this->bursts_.resize(BURST_SLOTS);
+  bool bursts_ok = true;
+  for (auto &slot : this->bursts_) {
+    slot.timings = static_cast<int32_t *>(
+        heap_caps_malloc(this->burst_capacity_ * sizeof(int32_t), MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT));
+    bursts_ok = bursts_ok && slot.timings != nullptr;
+  }
+  this->burst_free_queue_ = xQueueCreate(BURST_SLOTS, sizeof(uint8_t));
+  this->burst_full_queue_ = xQueueCreate(BURST_SLOTS, sizeof(uint8_t));
+  if (this->pipeline_ == nullptr || !bursts_ok || this->burst_free_queue_ == nullptr ||
+      this->burst_full_queue_ == nullptr) {
+    this->mark_failed(LOG_STR("out of memory for the DSP"));
+    return;
+  }
+  for (uint8_t i = 0; i < BURST_SLOTS; i++)
+    xQueueSend(this->burst_free_queue_, &i, 0);
+  this->rx_timings_.reserve(this->burst_capacity_);
 
   // The reader and the driver's USB client task share the ESPHome loop's core; the DSP gets the other one
   this->reader_core_ = xPortGetCoreID();
@@ -393,8 +474,45 @@ void RtlSdrHub::dsp_task_() {
 }
 
 void RtlSdrHub::process_block_(const IqBlock &block) {
-  // Phase 1: count. Phase 2 runs the OOK demodulator and pulse detector on the block here.
+  int64_t t0 = now_us();
+  // A new band or generation flushes the old stream and restarts the front end (rtl_sdr_pipeline.h)
+  rsdr_pipeline_block(this->pipeline_, block.band, block.generation, block.data, block.len,
+                      static_cast<uint64_t>(block.time_us), RtlSdrHub::on_forward_, this);
   this->samples_processed_.fetch_add(block.len / 2, std::memory_order_relaxed);
+  this->snapshot_counters_();
+  this->dsp_busy_us_.fetch_add(static_cast<uint32_t>(now_us() - t0), std::memory_order_relaxed);
+}
+
+void RtlSdrHub::on_forward_(const rsdr_forward_t *fwd, void *ctx) {
+  // DSP task. Copy the burst into a free slot for the loop; never wait for one.
+  auto *self = static_cast<RtlSdrHub *>(ctx);
+  if (fwd->band >= MAX_BANDS || self->receivers_[fwd->band] == nullptr)
+    return;
+  uint8_t index = 0;
+  if (xQueueReceive(self->burst_free_queue_, &index, 0) != pdTRUE) {
+    self->band_stats_[fwd->band].queue_dropped.fetch_add(1, std::memory_order_relaxed);
+    return;
+  }
+  BurstSlot &slot = self->bursts_[index];
+  size_t count = std::min(fwd->count, self->burst_capacity_);
+  memcpy(slot.timings, fwd->timings, count * sizeof(int32_t));
+  slot.count = static_cast<uint16_t>(count);
+  slot.band = fwd->band;
+  slot.offset_hz = fwd->offset_hz;
+  xQueueSend(self->burst_full_queue_, &index, 0);
+}
+
+void RtlSdrHub::snapshot_counters_() {
+  // Every band: a flush at a hop counts on the band that was left
+  for (size_t i = 0; i < this->bands_.size(); i++) {
+    const rsdr_bridge_counters_t *c = rsdr_pipeline_counters(this->pipeline_, static_cast<uint8_t>(i));
+    AtomicBandStats &st = this->band_stats_[i];
+    st.forwarded.store(c->forwarded, std::memory_order_relaxed);
+    st.deduped.store(c->deduped, std::memory_order_relaxed);
+    st.ignored.store(c->dropped_short + c->dropped_weak + c->dropped_fsk, std::memory_order_relaxed);
+    st.rate_dropped.store(c->dropped_rate, std::memory_order_relaxed);
+    st.truncated.store(c->truncated, std::memory_order_relaxed);
+  }
 }
 
 // ---------------------------------------------------------------------------------------------------------
@@ -421,7 +539,24 @@ uint64_t RtlSdrHub::dropped_samples_(const DriverTotals &totals) const {
          totals.slot_starve_blocks * (this->transfer_bytes_ / 2) + this->pool_dropped_samples_.load();
 }
 
+void RtlSdrHub::deliver_bursts_() {
+  for (int i = 0; i < BURSTS_PER_LOOP; i++) {
+    uint8_t index = 0;
+    if (xQueueReceive(this->burst_full_queue_, &index, 0) != pdTRUE)
+      return;
+    const BurstSlot &slot = this->bursts_[index];
+    uint8_t band = slot.band;
+    this->rx_timings_.assign(slot.timings, slot.timings + slot.count);
+    this->offset_sum_[band] += slot.offset_hz;
+    this->offset_count_[band]++;
+    // The slot goes back before the send: the copy above is what the receiver sees
+    xQueueSend(this->burst_free_queue_, &index, 0);
+    this->receivers_[band]->deliver_burst(this->rx_timings_);
+  }
+}
+
 void RtlSdrHub::loop() {
+  this->deliver_bursts_();
   RadioState state = this->get_state();
   if (!this->state_shown_ || state != this->shown_state_) {
     this->show_state_(state);
@@ -558,6 +693,44 @@ void RtlSdrHub::update() {
   if (this->dsp_stack_free_sensor_ != nullptr && this->dsp_stack_free_.load() != 0)
     this->dsp_stack_free_sensor_->publish_state(this->dsp_stack_free_.load());
   this->publish_cpu_load_();
+  this->publish_dsp_stats_();
+}
+
+void RtlSdrHub::publish_dsp_stats_() {
+  // DSP load: the share of wall time the DSP task spent on blocks since the last update
+  uint32_t busy = this->dsp_busy_us_.load(std::memory_order_relaxed);
+  int64_t t = now_us();
+  if (this->last_dsp_time_us_ != 0 && t > this->last_dsp_time_us_ && this->dsp_load_sensor_ != nullptr) {
+    float load = 100.0f * static_cast<float>(busy - this->last_dsp_busy_us_) /
+                 static_cast<float>(t - this->last_dsp_time_us_);
+    this->dsp_load_sensor_->publish_state(std::clamp(load, 0.0f, 100.0f));
+  }
+  this->last_dsp_busy_us_ = busy;
+  this->last_dsp_time_us_ = t;
+
+  for (size_t i = 0; i < this->bands_.size(); i++) {
+    const AtomicBandStats &a = this->band_stats_[i];
+    BandStats st;
+    uint32_t queue_dropped = a.queue_dropped.load(std::memory_order_relaxed);
+    uint32_t forwarded = a.forwarded.load(std::memory_order_relaxed);
+    st.forwarded = forwarded >= queue_dropped ? forwarded - queue_dropped : 0;
+    st.deduped = a.deduped.load(std::memory_order_relaxed);
+    st.ignored = a.ignored.load(std::memory_order_relaxed);
+    st.dropped = a.rate_dropped.load(std::memory_order_relaxed) + queue_dropped;
+    st.truncated = a.truncated.load(std::memory_order_relaxed);
+    if (this->offset_count_[i] > 0) {
+      st.has_offset = true;
+      st.offset_hz = this->offset_sum_[i] / static_cast<float>(this->offset_count_[i]);
+    }
+    this->offset_sum_[i] = 0;
+    this->offset_count_[i] = 0;
+    ESP_LOGD(TAG, "%.3f MHz: forwarded %" PRIu32 " (truncated %" PRIu32 "), deduped %" PRIu32 ", ignored %" PRIu32
+             ", dropped %" PRIu32 " (rate cap %" PRIu32 ", queue full %" PRIu32 ")",
+             this->bands_[i].frequency_hz / 1e6, st.forwarded, st.truncated, st.deduped, st.ignored, st.dropped,
+             st.dropped - queue_dropped, queue_dropped);
+    if (this->receivers_[i] != nullptr)
+      this->receivers_[i]->publish_stats(st);
+  }
 }
 
 void RtlSdrHub::publish_cpu_load_() {
@@ -607,11 +780,22 @@ void RtlSdrHub::dump_config() {
                 "  USB pull ring: %" PRIu32 " B (0 = driver default)\n"
                 "  Block pool: %u x %u B in PSRAM\n"
                 "  Reader task: core %d, priority %u\n"
-                "  DSP task: core %d, priority %u",
+                "  DSP task: core %d, priority %u\n"
+                "  FSK detector: %s",
                 this->ppm_error_, if_mode, this->usb_buffer_, static_cast<unsigned>(this->block_count_),
                 static_cast<unsigned>(this->max_block_bytes_), this->reader_core_,
                 static_cast<unsigned>(this->reader_priority_), this->dsp_core_,
-                static_cast<unsigned>(this->dsp_priority_));
+                static_cast<unsigned>(this->dsp_priority_), fsk_detector_name(this->fsk_detector_));
+  for (size_t i = 0; i < this->bands_.size(); i++) {
+    const rsdr_bridge_config_t &c = this->bands_[i].bridge;
+    ESP_LOGCONFIG(TAG,
+                  "  Band %u bridge: %s receiver, min pulses %u, min SNR %.1f dB, max timings %u, dedupe %" PRIu32
+                  " ms (%u %% or %u us), rate cap %.1f/s (burst %u)",
+                  static_cast<unsigned>(i), this->receivers_[i] != nullptr ? "to its" : "no",
+                  static_cast<unsigned>(c.min_pulses), c.min_snr_db, static_cast<unsigned>(c.max_timings),
+                  c.dedupe_window_ms, static_cast<unsigned>(c.dedupe_tolerance_pct),
+                  static_cast<unsigned>(c.dedupe_tolerance_us), c.rate_limit, static_cast<unsigned>(c.rate_burst));
+  }
   LOG_UPDATE_INTERVAL(this);
   LOG_BINARY_SENSOR("  ", "Dongle", this->dongle_sensor_);
   LOG_TEXT_SENSOR("  ", "Band", this->band_sensor_);
@@ -626,6 +810,7 @@ void RtlSdrHub::dump_config() {
   LOG_SENSOR("  ", "DSP Stack Free", this->dsp_stack_free_sensor_);
   LOG_SENSOR("  ", "CPU Load Core 0", this->cpu_load_sensor_[0]);
   LOG_SENSOR("  ", "CPU Load Core 1", this->cpu_load_sensor_[1]);
+  LOG_SENSOR("  ", "DSP Load", this->dsp_load_sensor_);
 }
 
 }  // namespace esphome::rtl_sdr

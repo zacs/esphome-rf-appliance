@@ -82,6 +82,20 @@ def with_hub(**hub):
     return apply
 
 
+RX_433 = {"platform": "rtl_sdr", "name": "433.92 MHz", "band": "433.92MHz"}
+RX_915 = {"platform": "rtl_sdr", "name": "915 MHz", "band": "915MHz"}
+
+
+def with_receivers(*receivers, bands=TWO_BANDS):
+    """Hub on `bands` plus radio_frequency receivers (dicts merged over RX_433/RX_915 as given)."""
+
+    def apply(config):
+        config["rtl_sdr"]["bands"] = bands
+        config["radio_frequency"] = [dict(rx) for rx in receivers]
+
+    return apply
+
+
 def with_config(**top):
     def apply(config):
         for key, value in top.items():
@@ -243,7 +257,96 @@ CASES = [
         with_hub(samples={"name": "Samples", "disabled_by_default": False}),
         [("diag", ("samples", False))],
     ),
+    (
+        "fsk detector and dsp load",
+        with_hub(fsk_detector="AUTO", dsp_load={"name": "DSP load"}),
+        [("code", "set_fsk_detector(2)"), ("code", "set_dsp_load_sensor("), ("diag", ("dsp_load", True))],
+    ),
+    ("fsk detector default", with_hub(), [("code", "set_fsk_detector(0)"), ("no_code", "set_band_receiver(")]),
+    (
+        "receivers on two bands, defaults",
+        with_receivers(RX_433, RX_915),
+        [
+            ("define", "USE_RADIO_FREQUENCY"),
+            ("code", "set_band(0, 433920000)"),
+            ("code", "set_band(1, 915000000)"),
+            # centre +/- half the sample rate (decision D1a)
+            ("code", "set_frequency_range(433795000, 434045000)"),
+            ("code", "set_frequency_range(913976000, 916024000)"),
+            # rsdr_bridge_config_default() in rtl_sdr_timings.c
+            ("code", "set_band_bridge(0, 10, 0.0f, 2048, 1000, 25, 100, 2.0f, 4)"),
+            ("code", "set_band_bridge(1, 10, 0.0f, 2048, 1000, 25, 100, 2.0f, 4)"),
+            ("code", "set_band_receiver(0, "),
+            ("code", "set_band_receiver(1, "),
+        ],
+    ),
+    (
+        "receiver on one band only, single-band hub",
+        with_receivers(RX_433, bands=[{"frequency": "433.92MHz", "sample_rate": "250k"}]),
+        [("code", "set_band_receiver(0, "), ("no_code", "set_band_receiver(1, ")],
+    ),
+    (
+        "receiver bridge options",
+        with_receivers(
+            dict(
+                RX_915,
+                min_pulses=12,
+                min_snr=6,
+                max_timings=512,
+                dedupe_window="2s",
+                dedupe_tolerance="30%",
+                dedupe_min_tolerance="150us",
+                rate_limit=1,
+                rate_burst=2,
+            )
+        ),
+        [("code", "set_band_bridge(1, 12, 6.0f, 512, 2000, 30, 150, 1.0f, 2)"), ("no_code", "set_band_bridge(0,")],
+    ),
+    (
+        "receiver with dedupe and rate cap off",
+        with_receivers(dict(RX_433, dedupe_window="0s", rate_limit=0)),
+        [("code", "set_band_bridge(0, 10, 0.0f, 2048, 0, 25, 100, 0.0f, 4)")],
+    ),
+    (
+        "receiver diagnostics",
+        with_receivers(
+            dict(
+                RX_433,
+                forwarded={"name": "433 forwarded"},
+                deduped={"name": "433 deduped"},
+                ignored={"name": "433 ignored"},
+                dropped={"name": "433 dropped"},
+                carrier_offset={"name": "433 offset"},
+            )
+        ),
+        [
+            ("code", "set_forwarded_sensor("),
+            ("code", "set_deduped_sensor("),
+            ("code", "set_ignored_sensor("),
+            ("code", "set_dropped_sensor("),
+            ("code", "set_carrier_offset_sensor("),
+            ("rxdiag", ("forwarded", False)),
+            ("rxdiag", ("deduped", True)),
+            ("rxdiag", ("ignored", True)),
+            ("rxdiag", ("dropped", False)),
+            # decision D2a: the carrier offset is a diagnostic, disabled by default
+            ("rxdiag", ("carrier_offset", True)),
+        ],
+    ),
     # Invalid configs
+    ("receiver on a band the hub does not have", with_receivers(dict(RX_433, band="868MHz")), [("error", "is not one of the rtl_sdr bands")]),
+    (
+        "two receivers on one band",
+        with_receivers(RX_433, dict(RX_433, name="Another")),
+        [("error", "more than one rtl_sdr receiver")],
+    ),
+    ("two receivers with one name", with_receivers(RX_433, dict(RX_915, name="433.92 MHz")), [("error", "Duplicate radio_frequency entity")]),
+    ("receiver without a band", with_receivers({"platform": "rtl_sdr", "name": "x"}), [("error", "'band' is a required option")]),
+    ("max_timings too large", with_receivers(dict(RX_433, max_timings=3000)), [("error", "max_timings")]),
+    ("min_pulses zero", with_receivers(dict(RX_433, min_pulses=0)), [("error", "min_pulses")]),
+    ("negative rate limit", with_receivers(dict(RX_433, rate_limit=-1)), [("error", "rate_limit")]),
+    ("dedupe tolerance over 100%", with_receivers(dict(RX_433, dedupe_tolerance="150%")), [("error", "dedupe_tolerance")]),
+    ("bad fsk detector", with_hub(fsk_detector="fast"), [("error", "fsk_detector")]),
     ("no bands", lambda c: c["rtl_sdr"].pop("bands"), [("error", "'bands' is a required option")]),
     ("empty band list", with_hub(bands=[]), [("error", "at least 1")]),
     (
@@ -320,6 +423,23 @@ def diag_flags(output: str, key: str):
     return category, disabled
 
 
+def rx_diag_flags(output: str, key: str):
+    """(entity_category, disabled_by_default) of a receiver's diagnostic in the `esphome config` dump."""
+    lines = top_level_block(output, "radio_frequency").splitlines()
+    start = next(i for i, line in enumerate(lines) if line.strip() == f"{key}:")
+    indent = len(lines[start]) - len(lines[start].lstrip())
+    category, disabled = None, None
+    for line in lines[start + 1 :]:
+        if len(line) - len(line.lstrip()) <= indent:
+            break
+        stripped = line.strip()
+        if stripped.startswith("entity_category:"):
+            category = stripped.split(":", 1)[1].strip()
+        if stripped.startswith("disabled_by_default:"):
+            disabled = stripped.split(":", 1)[1].strip() == "true"
+    return category, disabled
+
+
 def check_case(name, mutator, checks):
     config = copy.deepcopy(BASE)
     mutator(config)
@@ -366,9 +486,9 @@ def check_case(name, mutator, checks):
                 failures.append(f"idf_component.yml lacks {want!r}")
             elif kind == "define" and f"#define {want}" not in defines:
                 failures.append(f"defines.h lacks {want!r}")
-            elif kind == "diag":
+            elif kind in ("diag", "rxdiag"):
                 key, want_disabled = want
-                category, disabled = diag_flags(config_out, key)
+                category, disabled = (diag_flags if kind == "diag" else rx_diag_flags)(config_out, key)
                 if category != "diagnostic":
                     failures.append(f"{key}: entity_category {category!r}, want diagnostic")
                 if disabled is not want_disabled:

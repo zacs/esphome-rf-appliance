@@ -1,8 +1,10 @@
 """rtl_sdr: an RTL-SDR dongle on the ESP32-P4 USB host port.
 
 This is the hub. It owns the dongle through the esp_rtl_sdr driver, hops between the configured
-bands, and hands blocks of CU8 samples from a USB reader task to a DSP task. Phase 1 counts the
-samples. Later phases add the OOK demodulator and the radio_frequency receiver platform.
+bands, and hands blocks of CU8 samples from a USB reader task to a DSP task. The DSP task runs the
+OOK front end and the timings bridge (rtl_sdr_pipeline.h) and queues forwarded bursts for the
+ESPHome loop, which hands them to the band's receiver entity (radio_frequency: platform rtl_sdr,
+see radio_frequency.py).
 """
 
 import os
@@ -32,6 +34,7 @@ from esphome.const import (
 from esphome.core import CORE
 import esphome.final_validate as fv
 
+DOMAIN = "rtl_sdr"
 CODEOWNERS = ["@zacs"]
 AUTO_LOAD = ["sensor", "text_sensor", "binary_sensor"]
 MULTI_CONF = False
@@ -73,6 +76,11 @@ CONF_DSP_CORE = "dsp_core"
 CONF_READER_PRIORITY = "reader_priority"
 CONF_DSP_PRIORITY = "dsp_priority"
 CONF_STATUS_LIGHT = "status_light"
+CONF_FSK_DETECTOR = "fsk_detector"
+
+# rsdr_fsk_detector_t (rtl_sdr_ook.h). classic everywhere is the default: rtl_433's own choice above 800 MHz
+# (minmax) turns long OOK pulses into FSK (docs/DSP.md).
+FSK_DETECTORS = {"classic": 0, "minmax": 1, "auto": 2}
 
 CONF_DONGLE = "dongle"
 CONF_BAND = "band"
@@ -87,6 +95,7 @@ CONF_READER_STACK_FREE = "reader_stack_free"
 CONF_DSP_STACK_FREE = "dsp_stack_free"
 CONF_CPU_LOAD_CORE0 = "cpu_load_core0"
 CONF_CPU_LOAD_CORE1 = "cpu_load_core1"
+CONF_DSP_LOAD = "dsp_load"
 
 
 def _bytes(value):
@@ -213,6 +222,8 @@ CONFIG_SCHEMA = cv.All(
             cv.Optional(CONF_DSP_PRIORITY, default=5): cv.int_range(min=1, max=17),
             # Optional RGB light that shows the radio's state (keep it internal: true)
             cv.Optional(CONF_STATUS_LIGHT): cv.use_id(light.LightState),
+            # Which rtl_433 FSK detector watches each package's first pulse (FSK is counted and not forwarded)
+            cv.Optional(CONF_FSK_DETECTOR, default="classic"): cv.one_of(*FSK_DETECTORS, lower=True),
             # Diagnostics. All optional, published every update_interval.
             cv.Optional(CONF_DONGLE): binary_sensor.binary_sensor_schema(
                 device_class=DEVICE_CLASS_CONNECTIVITY,
@@ -294,6 +305,14 @@ CONFIG_SCHEMA = cv.All(
                 accuracy_decimals=1,
                 state_class=STATE_CLASS_MEASUREMENT,
             ),
+            # Share of wall time the DSP task spends on samples. Near 100 % means it is falling behind.
+            cv.Optional(CONF_DSP_LOAD): _diag(
+                enabled=False,
+                unit_of_measurement=UNIT_PERCENT,
+                icon="mdi:chip",
+                accuracy_decimals=1,
+                state_class=STATE_CLASS_MEASUREMENT,
+            ),
         }
     ).extend(cv.polling_component_schema("60s")),
     cv.only_on_esp32,
@@ -331,6 +350,7 @@ async def to_code(config):
         cg.add(var.set_dsp_core(config[CONF_DSP_CORE]))
     cg.add(var.set_reader_priority(config[CONF_READER_PRIORITY]))
     cg.add(var.set_dsp_priority(config[CONF_DSP_PRIORITY]))
+    cg.add(var.set_fsk_detector(FSK_DETECTORS[config[CONF_FSK_DETECTOR]]))
 
     if CONF_STATUS_LIGHT in config:
         light_state = await cg.get_variable(config[CONF_STATUS_LIGHT])
@@ -353,6 +373,7 @@ async def to_code(config):
         CONF_DSP_STACK_FREE,
         CONF_CPU_LOAD_CORE0,
         CONF_CPU_LOAD_CORE1,
+        CONF_DSP_LOAD,
     ):
         if conf := config.get(key):
             sens = await sensor.new_sensor(conf)
