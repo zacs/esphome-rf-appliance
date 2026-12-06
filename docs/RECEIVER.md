@@ -1,6 +1,8 @@
 # Receiver (Phase 3)
 
-Status, 2026-12-06: **first run on the puck done; two fixes waiting for a second run.** The first build streamed both bands and sent a clean 433.92 MHz burst to the API. At 915 MHz the DSP could not keep up, and noise came through as bursts. See [first run](#first-run-2026-12-06). Checks 1-3 below need Home Assistant 2026.12.0 or later.
+Status, 2026-12-06: **second run on the puck done.** The first run found two problems at 915 MHz: the DSP could not keep up, and noise came through as bursts. The second run, with fixes, had neither ([second run](#second-run-2026-12-06)). Next: a one-hour run with `--csv`. Checks 1-3 below need Home Assistant 2026.12.0 or later.
+
+Bands, dwell and the hub's own options are in [CONFIG.md](CONFIG.md).
 
 ## What it does
 
@@ -102,7 +104,7 @@ These replace "online under Settings > Connectivity > Radio frequency" (D3a). Th
    ```
 
    It now also checks the receiver entities: one per band, receive only, OOK, the right range. Press remotes while it runs. It prints each burst it gets, with the first timings, from the same `InfraredRFReceiveEvent` messages HA gets. With `--csv`, every burst's full timings are saved. Want: PASS.
-5. **DSP load at 2048 kS/s.** Enable "DSP Load" in HA, or read `dsp_load` in the smoke test report. It is a one-minute average, so it mixes the two bands. Watch "Dropped Samples" too: if the DSP cannot keep up, the block pool fills and that counter moves. Want: Dropped Samples does not move. First run: 52-55 % average, which means about 100 % while on 915 MHz, and samples dropped (see below).
+5. **DSP load at 2048 kS/s.** Enable "DSP Load" in HA, or read `dsp_load` in the smoke test report. It is a one-minute average, so it mixes the two bands. Watch "Dropped Samples" too: if the DSP cannot keep up, the block pool fills and that counter moves. Want: Dropped Samples does not move. First run: 52-55 % average, about 100 % while on 915 MHz, and samples dropped. Second run: 30 % average, about half the core while on 915 MHz, and none dropped.
 
 Waiting for decision D4 (an RF receiver consumer in HA core). Neither can run in stock HA today:
 
@@ -126,7 +128,7 @@ Two problems, both at 915 MHz:
 1. **The DSP could not keep up at 2048 kS/s.** DSP load averaged 52-55 % over each minute. 433.92 MHz costs about an eighth as much per second, so that is about 100 % while on 915 MHz. Dropped Samples rose by 0.6-1.1 million a minute, about 1-2 % of what 915 MHz delivers. The firmware warned "Lost samples" each minute. USB overruns stayed at 0, so the loss is in the DSP's block pool, not the USB link.
 2. **Noise came through as bursts.** 9 forwarded in the 5 minutes (23 since boot). In all of them, gaps of 5-14 µs cut pulses of 7 µs to 15 ms: `+81 -9 +2335 -8 +15146 -5 +4535 ...`. Carrier offset about -300 kHz (914.7 MHz). No remote makes gaps that short. The detector's 10-sample floor is 40 µs at 250 kS/s, but only 4.9 µs at 2048 kS/s, so at 915 MHz these got through. Another 67 packages were ignored as too short.
 
-Fixes, in the next build:
+Fixes, in the second run's build (`679ca9a`):
 
 - **Glitch filter**, `filter`, 20 µs by default. It merges any pulse or gap shorter than that into the one before it. Each of those bursts becomes one long pulse, then is ignored as too short. The Neptune R900 water meter capture at 2048 kS/s (25 µs gaps) still forwards. At 250 kS/s nothing changes.
 - **`fsk_detection: false` on 915 MHz** in the example. The FM demodulator is about 40 % of the DSP's work, and at 2048 kS/s it did not tell this noise from OOK. Timings are the same with it off (`tests/dsp/test_pipeline.c`, `test_skip_fm`).
@@ -137,15 +139,27 @@ On a PC, at 2048 kS/s, per sample:
 | Build | FM on | FM off |
 | --- | --- | --- |
 | `-Os` (first run) | 26.3 ns | 14.8 ns |
-| `-O2` (next build) | 17.0 ns | 7.5 ns |
+| `-O2` (second run) | 17.0 ns | 7.5 ns |
 
-So the 915 MHz load should fall to about a third of the first run's, roughly 30-40 % of the core. That is an estimate from a PC; the next run measures it.
+So the 915 MHz load should fall to about a third of the first run's, roughly 30-40 % of the core. That was an estimate from a PC. The second run measured about half.
 
 Also seen: free internal heap read 302-320 KB, against 397 KB in the Phase 1 soak. The DSP's working state accounts for about 60 KB of that. It fell 17 KB over the 5 minutes, which is too short to call; a one-hour run with `--csv` will show whether it is flat.
 
+## Second run (2026-12-06)
+
+Firmware built 2026-12-06 10:57 from `679ca9a`, with the three fixes. Home Assistant 2026.11.3. 5-minute smoke test after 4 minutes of uptime.
+
+- **The DSP keeps up.** Dropped Samples stayed at 0. USB overruns 0, stream restarts 0. No warnings in the log. DSP load 29.5-30.0 %, a one-minute average over both bands. That is about half the core while on 915 MHz.
+- **No noise forwarded at 915 MHz.** Forwarded stayed at 0. Ignored went from 30 to 86: the glitch filter turns those carriers into one long pulse, and `min_pulses` drops them.
+- **Heap flat.** Free internal heap 312.8 KB, then 311.6 KB. The one-hour run will confirm it.
+- 433.92 MHz Forwarded went from 2 to 3, but the smoke test printed no burst. The first reading is the last value published before it connected, so that burst most likely came before. The one-hour run will show bursts.
+
+The 433.92 MHz device from the first run sent about every 121 s. That is close to two 62.9 s hop cycles, so it drifts out of step slowly. `tools/hop_sim.py` says it then goes unheard for up to 18 minutes at a time. A 5-minute run can easily miss it. `CONFIG.md` explains this, and how to pick dwells for sensors.
+
 ## Limits
 
-- **One band at a time.** The puck hops between its bands, 30 s each in the example. A press on the band it is not on is missed. Each hop also costs about 1.4 s of deaf time (Phase 1 soak). So with two bands, a short press is heard about half the time. For a remote that matters, use one band, or give its band a longer dwell.
+- **One band at a time.** The puck hops between its bands, 30 s each in the example. Whatever is sent on the other band is missed. Each hop also costs about 1.4 s of deaf time (Phase 1 soak). For a periodic sensor, set its band's dwell longer than the sensor's repeat interval ([CONFIG.md](CONFIG.md#set-each-dwell-longer-than-its-sensors-repeat-interval)). For remotes, use one band: with two, a press is heard about half the time.
+- **OOK only.** Home Assistant's radio frequency entities only take OOK. FSK sensors, such as Ecowitt soil and temperature sensors, are counted as ignored ([CONFIG.md](CONFIG.md#fsk-sensors-are-not-forwarded)).
 - **Every forwarded burst is a recorder row in HA.** The dedupe and rate limit keep that low. A held button forwards about once a second.
 - **A burst's timings are a snapshot of what the pulse detector saw.** Weak or distant remotes can lose or merge pulses. The `ignored` counter and the replay tool help here.
 - **No frequency, no modulation in the burst** (D2a), and **no listing in the Radio frequency panel** (D3a). Both are upstream limits.
