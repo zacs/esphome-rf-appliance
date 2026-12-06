@@ -105,6 +105,8 @@ light:
 
 rtl_sdr:
   id: sdr
+  # One band at a time. For periodic sensors, set each band's dwell to its sensors' repeat interval plus 5 s, or
+  # use one band; 30 s each can miss a 60 s sensor for 13 minutes (docs/CONFIG.md).
   bands:
     - frequency: 433.92MHz
       sample_rate: 250k

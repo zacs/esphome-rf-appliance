@@ -2,11 +2,14 @@
 
 A receive-only RF hub for Home Assistant's radio frequency platform. An M5Stack Unit PoE-P4 (ESP32-P4) with a NooElec NESDR SMArt v5 RTL-SDR hears OOK bursts on 433.92 MHz and 915 MHz and hands them to Home Assistant as raw timings, through the standard ESPHome integration.
 
-Status: Phase 1 (board bring-up) and Phase 2 (the OOK demodulator and timings bridge, tested on a PC) are done. Phase 3, the receiver entities, has had its first run on the puck; two fixes for 915 MHz wait for a second run ([docs/RECEIVER.md](docs/RECEIVER.md)).
+It is built mostly for periodic sensors: weather stations, temperature and soil sensors, meters. Remotes work too, best with a single band. FSK sensors are not forwarded: Home Assistant's radio frequency entities take OOK only.
+
+Status: Phase 1 (board bring-up) and Phase 2 (the OOK demodulator and timings bridge, tested on a PC) are done. Phase 3, the receiver entities, has had two runs on the puck. The second had no dropped samples and no noise forwarded; a one-hour run is next ([docs/RECEIVER.md](docs/RECEIVER.md)).
 
 - [docs/API-STATUS.md](docs/API-STATUS.md): pinned upstreams, what was confirmed in source, and the owner's decisions.
 - [docs/M5-BRINGUP.md](docs/M5-BRINGUP.md): board facts, bench procedure and the Phase 1 exit soak.
 - [docs/DSP.md](docs/DSP.md): the demodulator and timings bridge, their defaults, test results, and how to test your own captures.
+- [docs/CONFIG.md](docs/CONFIG.md): every hub option, and how to pick bands and dwell times for your sensors.
 - [docs/RECEIVER.md](docs/RECEIVER.md): the receiver entities: YAML options, diagnostics, limits, and the checks on the puck.
 
 ## Layout
@@ -17,6 +20,7 @@ Status: Phase 1 (board bring-up) and Phase 2 (the OOK demodulator and timings br
 - `tests/config_tests.py`: config validation tests, no hardware needed.
 - `tests/hw_smoke.py`: smoke test and soak monitor for a running puck. It also checks the receiver entities and prints every burst they send. `tests/Dockerfile` runs it in a slim container.
 - `tests/dsp/`: host tests for the DSP, bridge and band pipeline, including replaying recorded captures against upstream rtl_433 (`tests/dsp/run_tests.sh`).
+- `tools/hop_sim.py`: how often a periodic sensor is heard for a given set of dwell times (`docs/CONFIG.md`).
 
 ## Tests
 
