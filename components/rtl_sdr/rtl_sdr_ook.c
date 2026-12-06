@@ -38,6 +38,8 @@ struct rsdr_ook {
     uint32_t sample_rate;
     uint32_t center_hz;
     unsigned fsk_mode;  // FSK_PULSE_DETECT_OLD or _NEW
+    bool fm_wanted;     // rsdr_ook_set_fm(), applied at reset
+    bool fm_enabled;    // this stream runs the FM demodulator
     float fm_low_pass;
     uint64_t position;  // samples since reset
     uint16_t *envelope; // chunk buffers
@@ -78,6 +80,7 @@ rsdr_ook_t *rsdr_ook_create(rsdr_ook_config_t const *config)
     ook->envelope = alloc(n * sizeof(*ook->envelope));
     ook->am = alloc(n * sizeof(*ook->am));
     ook->fm_out = alloc(n * sizeof(*ook->fm_out));
+    ook->fm_wanted = true;
     ook->detector = pulse_detect_create();
     if (!ook->envelope || !ook->am || !ook->fm_out || !ook->detector) {
         rsdr_ook_destroy(ook);
@@ -120,6 +123,9 @@ void rsdr_ook_reset(rsdr_ook_t *ook, uint32_t sample_rate, uint32_t center_hz)
         break;
     }
     ook->fm_low_pass = ook->fsk_mode == FSK_PULSE_DETECT_OLD ? 0.1f : 0.2f;
+    ook->fm_enabled  = ook->fm_wanted;
+    if (!ook->fm_enabled) // the detector still reads FM: a flat zero means no frequency step, so never FSK
+        memset(ook->fm_out, 0, ook->config.chunk_samples * sizeof(*ook->fm_out));
     ook->position    = 0;
     baseband_low_pass_filter_reset(&ook->lowpass);
     baseband_demod_FM_reset(&ook->fm);  // also forces the FM filter coefficients to be recomputed
@@ -127,6 +133,8 @@ void rsdr_ook_reset(rsdr_ook_t *ook, uint32_t sample_rate, uint32_t center_hz)
     pulse_data_clear(&ook->pulses);
     pulse_data_clear(&ook->fsk_pulses);
 }
+
+void rsdr_ook_set_fm(rsdr_ook_t *ook, bool enabled) { ook->fm_wanted = enabled; }
 
 uint64_t rsdr_ook_position(rsdr_ook_t const *ook) { return ook->position; }
 
@@ -198,7 +206,8 @@ int rsdr_ook_process(rsdr_ook_t *ook, uint8_t const *iq, size_t len_bytes, rsdr_
         // value instead; inside a chunk the filter sees the unwrapped value anyway.
         if (ook->envelope[n - 1] > INT16_MAX)
             ook->lowpass.x[FILTER_ORDER - 1] = INT16_MAX;
-        baseband_demod_FM(&ook->fm, iq, ook->fm_out, n, ook->sample_rate, ook->fm_low_pass);
+        if (ook->fm_enabled)
+            baseband_demod_FM(&ook->fm, iq, ook->fm_out, n, ook->sample_rate, ook->fm_low_pass);
         int package_type;
         while ((package_type = pulse_detect_package(ook->detector, ook->am, ook->fm_out, (int)n, ook->sample_rate,
                         ook->position, &ook->pulses, &ook->fsk_pulses, ook->fsk_mode))) {

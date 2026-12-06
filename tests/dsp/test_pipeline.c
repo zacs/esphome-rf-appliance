@@ -19,6 +19,7 @@ typedef struct {
     uint8_t band;
     size_t n;
     bool truncated;
+    bool has_offset;
     float offset_hz;
     uint64_t now_us;
     int32_t t[MAX_T];
@@ -40,12 +41,13 @@ static void collect(rsdr_forward_t const *fwd, void *ctx)
     f->band      = fwd->band;
     f->n         = fwd->count < MAX_T ? fwd->count : MAX_T;
     f->truncated = fwd->truncated;
+    f->has_offset = fwd->has_offset;
     f->offset_hz = fwd->offset_hz;
     f->now_us    = fwd->now_us;
     memcpy(f->t, fwd->timings, f->n * sizeof(int32_t));
 }
 
-static rsdr_pipeline_t *make(uint16_t max_timings)
+static rsdr_pipeline_t *make_fm(uint16_t max_timings, bool skip_fm_915)
 {
     rsdr_ook_config_t ook;
     rsdr_ook_config_default(&ook);
@@ -55,10 +57,13 @@ static rsdr_pipeline_t *make(uint16_t max_timings)
         if (max_timings)
             bands[i].bridge.max_timings = max_timings;
     }
+    bands[1].skip_fm = skip_fm_915;
     rsdr_pipeline_t *p = rsdr_pipeline_create(&ook, bands, 2);
     CHECK(p != NULL, "create");
     return p;
 }
+
+static rsdr_pipeline_t *make(uint16_t max_timings) { return make_fm(max_timings, false); }
 
 /// Feed a signal in blocks of block_samples, as one stream; the clock advances with the samples
 static void feed(rsdr_pipeline_t *p, synth_t const *s, uint8_t band, uint32_t gen, size_t block_samples,
@@ -247,6 +252,49 @@ static void test_truncated(void)
     rsdr_pipeline_destroy(p);
 }
 
+/// FM off on one band: the same timings, no carrier offset, and FM back on the other band after a hop
+static void test_skip_fm(void)
+{
+    rsdr_pipeline_t *on  = make_fm(0, false);
+    rsdr_pipeline_t *off = make_fm(0, true);
+    memset(&got, 0, sizeof(got));
+    memset(&got2, 0, sizeof(got2));
+
+    synth_t s433, s915, s433b;
+    synth_init(&s433, R250, 50, 3, 20000, 1);
+    press(&s433, CODE_A, 30000, 30000);
+    synth_init(&s915, R2048, 50, 3, -80000, 2);
+    press(&s915, CODE_B, 30000, 30000);
+    synth_init(&s433b, R250, 50, 3, 20000, 3);
+    press(&s433b, 0x0F0F0F, 30000, 30000);
+
+    uint64_t c1 = 0, c2 = 0;
+    feed(on, &s433, 0, 1, 8000, &c1, &got);
+    feed(on, &s915, 1, 2, 65536, &c1, &got);
+    feed(on, &s433b, 0, 3, 8000, &c1, &got);
+    feed(off, &s433, 0, 1, 8000, &c2, &got2);
+    feed(off, &s915, 1, 2, 65536, &c2, &got2);
+    feed(off, &s433b, 0, 3, 8000, &c2, &got2);
+
+    CHECK(got.count == 3 && got2.count == 3, "three bursts each, got %d and %d", got.count, got2.count);
+    for (int i = 0; i < 3 && i < got.count && i < got2.count; i++) {
+        CHECK(got.f[i].n == got2.f[i].n && memcmp(got.f[i].t, got2.f[i].t, got.f[i].n * sizeof(int32_t)) == 0,
+                "burst %d: same timings with FM off", i);
+    }
+    if (got2.count == 3) {
+        CHECK(got2.f[0].has_offset && got2.f[0].offset_hz > 0, "433 before: offset %.0f", got2.f[0].offset_hz);
+        CHECK(!got2.f[1].has_offset && got2.f[1].offset_hz == 0, "915 with FM off: no offset");
+        CHECK(got2.f[2].has_offset && fabsf(got2.f[2].offset_hz - 20000) < R250 / 8,
+                "433 after the hop: FM back, offset %.0f", got2.f[2].offset_hz);
+        CHECK(got.f[1].has_offset, "915 with FM on has an offset");
+    }
+    synth_free(&s433);
+    synth_free(&s915);
+    synth_free(&s433b);
+    rsdr_pipeline_destroy(on);
+    rsdr_pipeline_destroy(off);
+}
+
 static void test_bad_input(void)
 {
     rsdr_ook_config_t ook;
@@ -286,6 +334,7 @@ int main(void)
     RUN(test_dedupe_per_band);
     RUN(test_block_size);
     RUN(test_truncated);
+    RUN(test_skip_fm);
     RUN(test_bad_input);
     return test_summary();
 }

@@ -15,6 +15,7 @@
 #ifndef RTL_SDR_OOK_H_
 #define RTL_SDR_OOK_H_
 
+#include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -83,6 +84,11 @@ void rsdr_ook_destroy(rsdr_ook_t *ook);
 /// Start a new stream: forget all filter and detector state. Call on every tune, rate change or stream restart,
 /// after rsdr_ook_flush() if the old stream's last package should still come out.
 void rsdr_ook_reset(rsdr_ook_t *ook, uint32_t sample_rate, uint32_t center_hz);
+
+/// FM demodulator on (default) or off, from the next rsdr_ook_reset(). The OOK detector does not use it: it feeds
+/// the FSK check and the carrier estimate only, and costs about 40 % of the front end's time. Off: no package is
+/// called FSK, and freq_hz is the tuned frequency. Pulse timings are the same either way.
+void rsdr_ook_set_fm(rsdr_ook_t *ook, bool enabled);
 
 /// Feed CU8 samples (interleaved I, Q bytes). Calls cb for each package that ends in them.
 /// Returns the number of packages.

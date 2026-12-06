@@ -32,6 +32,7 @@ extern "C" {
 typedef struct {
     uint32_t center_hz;
     uint32_t sample_rate;          ///< the rate the dongle really runs at: pulse widths are converted with it
+    bool skip_fm;                  ///< no FM demodulator on this band: no FSK check, no carrier offset (rsdr_ook_set_fm)
     rsdr_bridge_config_t bridge;
 } rsdr_band_config_t;
 
@@ -41,6 +42,7 @@ typedef struct {
     int32_t const *timings;        ///< microseconds, +pulse / -gap, starting and ending on a pulse
     size_t count;
     bool truncated;                ///< cut to the band's max_timings
+    bool has_offset;               ///< false on a band with skip_fm: no carrier estimate
     float offset_hz;               ///< carrier estimate minus the band's centre frequency (rough: docs/DSP.md)
     float rssi_db;                 ///< pulse level, dB below full scale
     float snr_db;

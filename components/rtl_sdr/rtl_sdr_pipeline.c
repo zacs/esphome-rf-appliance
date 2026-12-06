@@ -92,7 +92,8 @@ static void on_package(rsdr_burst_t const *burst, void *ctx)
             .timings   = p->out,
             .count     = n,
             .truncated = p->bridges[band].last_truncated,
-            .offset_hz = burst->freq_hz - (float)p->bands[band].center_hz,
+            .has_offset = !p->bands[band].skip_fm,
+            .offset_hz = p->bands[band].skip_fm ? 0.0f : burst->freq_hz - (float)p->bands[band].center_hz,
             .rssi_db   = burst->rssi_db,
             .snr_db    = burst->snr_db,
             .now_us    = p->now_us,
@@ -118,6 +119,7 @@ int rsdr_pipeline_block(rsdr_pipeline_t *p, uint8_t band, uint32_t generation, u
         p->band       = band;
         p->generation = generation;
         p->resets++;
+        rsdr_ook_set_fm(p->ook, !p->bands[band].skip_fm);
         rsdr_ook_reset(p->ook, p->bands[band].sample_rate, p->bands[band].center_hz);
     }
     rsdr_ook_process(p->ook, iq, len_bytes, on_package, p);
