@@ -48,6 +48,7 @@ struct Band {
   uint32_t dwell_ms{0};     ///< 0 with a single band: never hop
   size_t block_bytes{0};    ///< one hand-off at this rate (CU8, 2 bytes per sample)
   rsdr_bridge_config_t bridge{};  ///< what this band forwards (set by its receiver; defaults otherwise)
+  bool skip_fm{false};            ///< no FM demodulator here: no FSK check, no carrier offset (receiver option)
 };
 
 /// Per-band burst counts since boot, for the receiver's diagnostics
@@ -76,6 +77,7 @@ struct BurstSlot {
   int32_t *timings{nullptr};  ///< max_timings of room, in PSRAM
   uint16_t count{0};
   uint8_t band{0};
+  bool has_offset{false};
   float offset_hz{0};
 };
 
@@ -115,9 +117,10 @@ class RtlSdrHub : public PollingComponent {
   // Configuration (from codegen)
   void add_band(uint32_t frequency_hz, uint32_t sample_rate, uint32_t dwell_ms);
   /// From a receiver's codegen: its band's bridge settings, and where its bursts go
-  void set_band_bridge(uint8_t band, uint16_t min_pulses, float min_snr_db, uint16_t max_timings,
+  void set_band_bridge(uint8_t band, uint16_t min_pulses, uint16_t filter_us, float min_snr_db, uint16_t max_timings,
                        uint32_t dedupe_window_ms, uint8_t dedupe_tolerance_pct, uint16_t dedupe_tolerance_us,
                        float rate_limit, uint16_t rate_burst);
+  void set_band_fsk_detection(uint8_t band, bool enabled);
   void set_band_receiver(uint8_t band, BandReceiver *receiver);
   void set_fsk_detector(uint8_t detector) { this->fsk_detector_ = detector; }
   void set_gain_tenth_db(int gain) { this->gain_tenth_db_ = gain; }

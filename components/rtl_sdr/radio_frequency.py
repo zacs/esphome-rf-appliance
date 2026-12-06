@@ -35,6 +35,8 @@ RtlSdrReceiver = rtl_sdr_ns.class_("RtlSdrReceiver", radio_frequency.RadioFreque
 
 CONF_RTL_SDR_ID = "rtl_sdr_id"
 CONF_MIN_PULSES = "min_pulses"
+CONF_FILTER = "filter"
+CONF_FSK_DETECTION = "fsk_detection"
 CONF_MIN_SNR = "min_snr"
 CONF_MAX_TIMINGS = "max_timings"
 CONF_DEDUPE_WINDOW = "dedupe_window"
@@ -69,8 +71,16 @@ CONFIG_SCHEMA = radio_frequency.radio_frequency_schema(RtlSdrReceiver).extend(
         cv.GenerateID(CONF_RTL_SDR_ID): cv.use_id(RtlSdrHub),
         # Which of the hub's bands this entity receives on
         cv.Required(CONF_BAND): _band_frequency,
-        # Packages with fewer pulses are noise
+        # Packages with fewer pulses, after the glitch filter, are noise
         cv.Optional(CONF_MIN_PULSES, default=10): cv.int_range(min=1, max=1200),
+        # Glitch filter: a pulse or gap shorter than this merges into the one before it. The detector's own floor
+        # is 10 samples (40 us at 250 kS/s, 4.9 us at 2048 kS/s). 0 us = off.
+        cv.Optional(CONF_FILTER, default="20us"): cv.All(
+            cv.positive_time_period_microseconds, cv.Range(max=cv.TimePeriod(microseconds=1000))
+        ),
+        # The FM demodulator: it lets the detector call a package FSK (dropped, counted as ignored) and gives the
+        # carrier offset. It costs about 40 % of the DSP time. At 2048 kS/s it rarely spots FSK (docs/DSP.md).
+        cv.Optional(CONF_FSK_DETECTION, default=True): cv.boolean,
         # Packages weaker than this are dropped. 0 = off (the default: docs/DSP.md says why).
         cv.Optional(CONF_MIN_SNR, default=0.0): cv.float_range(min=0.0, max=40.0),
         # Longer bursts are cut to this many timings, ending on a pulse
@@ -116,6 +126,11 @@ def _hub_bands():
 
 
 def _final_validate(config):
+    if CONF_CARRIER_OFFSET in config and not config[CONF_FSK_DETECTION]:
+        raise cv.Invalid(
+            "carrier_offset needs fsk_detection: true (the offset comes from the FM demodulator)",
+            path=[CONF_CARRIER_OFFSET],
+        )
     bands = [band[CONF_FREQUENCY] for band in _hub_bands()]
     if config[CONF_BAND] not in bands:
         listed = ", ".join(f"{freq / 1e6:g} MHz" for freq in bands)
@@ -149,6 +164,7 @@ async def to_code(config):
         hub.set_band_bridge(
             index,
             config[CONF_MIN_PULSES],
+            config[CONF_FILTER].total_microseconds,
             config[CONF_MIN_SNR],
             config[CONF_MAX_TIMINGS],
             config[CONF_DEDUPE_WINDOW].total_milliseconds,
@@ -158,6 +174,7 @@ async def to_code(config):
             config[CONF_RATE_BURST],
         )
     )
+    cg.add(hub.set_band_fsk_detection(index, config[CONF_FSK_DETECTION]))
     cg.add(hub.set_band_receiver(index, var))
 
     for key in (CONF_FORWARDED, CONF_DEDUPED, CONF_IGNORED, CONF_DROPPED, CONF_CARRIER_OFFSET):

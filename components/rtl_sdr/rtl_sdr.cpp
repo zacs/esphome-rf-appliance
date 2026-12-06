@@ -66,13 +66,14 @@ void RtlSdrHub::add_band(uint32_t frequency_hz, uint32_t sample_rate, uint32_t d
   this->bands_.push_back(band);
 }
 
-void RtlSdrHub::set_band_bridge(uint8_t band, uint16_t min_pulses, float min_snr_db, uint16_t max_timings,
-                                uint32_t dedupe_window_ms, uint8_t dedupe_tolerance_pct,
+void RtlSdrHub::set_band_bridge(uint8_t band, uint16_t min_pulses, uint16_t filter_us, float min_snr_db,
+                                uint16_t max_timings, uint32_t dedupe_window_ms, uint8_t dedupe_tolerance_pct,
                                 uint16_t dedupe_tolerance_us, float rate_limit, uint16_t rate_burst) {
   if (band >= this->bands_.size())
     return;
   rsdr_bridge_config_t &c = this->bands_[band].bridge;
   c.min_pulses = min_pulses;
+  c.filter_us = filter_us;
   c.min_snr_db = min_snr_db;
   c.max_timings = max_timings;
   c.dedupe_window_ms = dedupe_window_ms;
@@ -80,6 +81,11 @@ void RtlSdrHub::set_band_bridge(uint8_t band, uint16_t min_pulses, float min_snr
   c.dedupe_tolerance_us = dedupe_tolerance_us;
   c.rate_limit = rate_limit;
   c.rate_burst = rate_burst;
+}
+
+void RtlSdrHub::set_band_fsk_detection(uint8_t band, bool enabled) {
+  if (band < this->bands_.size())
+    this->bands_[band].skip_fm = !enabled;
 }
 
 void RtlSdrHub::set_band_receiver(uint8_t band, BandReceiver *receiver) {
@@ -135,6 +141,7 @@ void RtlSdrHub::setup() {
   for (size_t i = 0; i < this->bands_.size(); i++) {
     band_configs[i].center_hz = this->bands_[i].frequency_hz;
     band_configs[i].sample_rate = this->bands_[i].exact_rate;
+    band_configs[i].skip_fm = this->bands_[i].skip_fm;
     band_configs[i].bridge = this->bands_[i].bridge;
     this->burst_capacity_ = std::max<size_t>(this->burst_capacity_, this->bands_[i].bridge.max_timings);
   }
@@ -498,6 +505,7 @@ void RtlSdrHub::on_forward_(const rsdr_forward_t *fwd, void *ctx) {
   memcpy(slot.timings, fwd->timings, count * sizeof(int32_t));
   slot.count = static_cast<uint16_t>(count);
   slot.band = fwd->band;
+  slot.has_offset = fwd->has_offset;
   slot.offset_hz = fwd->offset_hz;
   xQueueSend(self->burst_full_queue_, &index, 0);
 }
@@ -547,8 +555,10 @@ void RtlSdrHub::deliver_bursts_() {
     const BurstSlot &slot = this->bursts_[index];
     uint8_t band = slot.band;
     this->rx_timings_.assign(slot.timings, slot.timings + slot.count);
-    this->offset_sum_[band] += slot.offset_hz;
-    this->offset_count_[band]++;
+    if (slot.has_offset) {
+      this->offset_sum_[band] += slot.offset_hz;
+      this->offset_count_[band]++;
+    }
     // The slot goes back before the send: the copy above is what the receiver sees
     xQueueSend(this->burst_free_queue_, &index, 0);
     this->receivers_[band]->deliver_burst(this->rx_timings_);
@@ -789,9 +799,10 @@ void RtlSdrHub::dump_config() {
   for (size_t i = 0; i < this->bands_.size(); i++) {
     const rsdr_bridge_config_t &c = this->bands_[i].bridge;
     ESP_LOGCONFIG(TAG,
-                  "  Band %u bridge: %s receiver, min pulses %u, min SNR %.1f dB, max timings %u, dedupe %" PRIu32
-                  " ms (%u %% or %u us), rate cap %.1f/s (burst %u)",
+                  "  Band %u bridge: %s receiver, FSK check %s, filter %u us, min pulses %u, min SNR %.1f dB, "
+                  "max timings %u, dedupe %" PRIu32 " ms (%u %% or %u us), rate cap %.1f/s (burst %u)",
                   static_cast<unsigned>(i), this->receivers_[i] != nullptr ? "to its" : "no",
+                  this->bands_[i].skip_fm ? "off" : "on", static_cast<unsigned>(c.filter_us),
                   static_cast<unsigned>(c.min_pulses), c.min_snr_db, static_cast<unsigned>(c.max_timings),
                   c.dedupe_window_ms, static_cast<unsigned>(c.dedupe_tolerance_pct),
                   static_cast<unsigned>(c.dedupe_tolerance_us), c.rate_limit, static_cast<unsigned>(c.rate_burst));

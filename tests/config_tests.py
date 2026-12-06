@@ -274,8 +274,10 @@ CASES = [
             ("code", "set_frequency_range(433795000, 434045000)"),
             ("code", "set_frequency_range(913976000, 916024000)"),
             # rsdr_bridge_config_default() in rtl_sdr_timings.c
-            ("code", "set_band_bridge(0, 10, 0.0f, 2048, 1000, 25, 100, 2.0f, 4)"),
-            ("code", "set_band_bridge(1, 10, 0.0f, 2048, 1000, 25, 100, 2.0f, 4)"),
+            ("code", "set_band_bridge(0, 10, 20, 0.0f, 2048, 1000, 25, 100, 2.0f, 4)"),
+            ("code", "set_band_bridge(1, 10, 20, 0.0f, 2048, 1000, 25, 100, 2.0f, 4)"),
+            ("code", "set_band_fsk_detection(0, true)"),
+            ("code", "set_band_fsk_detection(1, true)"),
             ("code", "set_band_receiver(0, "),
             ("code", "set_band_receiver(1, "),
         ],
@@ -291,6 +293,8 @@ CASES = [
             dict(
                 RX_915,
                 min_pulses=12,
+                filter="30us",
+                fsk_detection=False,
                 min_snr=6,
                 max_timings=512,
                 dedupe_window="2s",
@@ -300,12 +304,16 @@ CASES = [
                 rate_burst=2,
             )
         ),
-        [("code", "set_band_bridge(1, 12, 6.0f, 512, 2000, 30, 150, 1.0f, 2)"), ("no_code", "set_band_bridge(0,")],
+        [
+            ("code", "set_band_bridge(1, 12, 30, 6.0f, 512, 2000, 30, 150, 1.0f, 2)"),
+            ("code", "set_band_fsk_detection(1, false)"),
+            ("no_code", "set_band_bridge(0,"),
+        ],
     ),
     (
         "receiver with dedupe and rate cap off",
-        with_receivers(dict(RX_433, dedupe_window="0s", rate_limit=0)),
-        [("code", "set_band_bridge(0, 10, 0.0f, 2048, 0, 25, 100, 0.0f, 4)")],
+        with_receivers(dict(RX_433, dedupe_window="0s", rate_limit=0, filter="0us")),
+        [("code", "set_band_bridge(0, 10, 0, 0.0f, 2048, 0, 25, 100, 0.0f, 4)")],
     ),
     (
         "receiver diagnostics",
@@ -343,6 +351,12 @@ CASES = [
     ("two receivers with one name", with_receivers(RX_433, dict(RX_915, name="433.92 MHz")), [("error", "Duplicate radio_frequency entity")]),
     ("receiver without a band", with_receivers({"platform": "rtl_sdr", "name": "x"}), [("error", "'band' is a required option")]),
     ("max_timings too large", with_receivers(dict(RX_433, max_timings=3000)), [("error", "max_timings")]),
+    (
+        "carrier offset without the FM demodulator",
+        with_receivers(dict(RX_915, fsk_detection=False, carrier_offset={"name": "915 offset"})),
+        [("error", "carrier_offset needs fsk_detection: true")],
+    ),
+    ("glitch filter too long", with_receivers(dict(RX_433, filter="2ms")), [("error", "value must be at most 1000us")]),
     ("min_pulses zero", with_receivers(dict(RX_433, min_pulses=0)), [("error", "min_pulses")]),
     ("negative rate limit", with_receivers(dict(RX_433, rate_limit=-1)), [("error", "rate_limit")]),
     ("dedupe tolerance over 100%", with_receivers(dict(RX_433, dedupe_tolerance="150%")), [("error", "dedupe_tolerance")]),
