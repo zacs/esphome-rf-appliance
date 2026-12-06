@@ -5,8 +5,8 @@ Status, 2026-12-06: **written, not yet on the puck.** The firmware compiles on E
 ## What it does
 
 ```text
-reader task (core 0)      USB samples -> block pool (PSRAM)
-DSP task (core 1)         block -> band pipeline: OOK front end -> the band's timings bridge
+reader task (loop core)   USB samples -> block pool (PSRAM)
+DSP task (other core)     block -> band pipeline: OOK front end -> the band's timings bridge
                           forwarded burst -> one of 8 burst slots (PSRAM); none free = dropped and counted
 ESPHome loop              up to 4 bursts per pass -> the band's receiver entity -> on_receive()
 ESPHome API               InfraredRFReceiveEvent (key = the receiver entity) -> every connected client
