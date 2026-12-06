@@ -1,6 +1,6 @@
 # DSP and timings bridge (Phase 2)
 
-Status, 2026-12-04: **Phase 2 exit met.** The OOK front end and the timings bridge pass their tests on a PC with no hardware. They also compile for the ESP32-P4. They are not wired into the hub yet; that is Phase 3.
+Status, 2026-12-04: **Phase 2 exit met.** The OOK front end and the timings bridge pass their tests on a PC with no hardware. They also compile for the ESP32-P4. Since 2026-12-06 the hub runs them; see `docs/RECEIVER.md`.
 
 ## What it does
 
@@ -27,7 +27,7 @@ Provenance and hashes are in `components/rtl_sdr/RTL433_UPSTREAM.md`. Licensing 
 
 ## Assumptions (to revisit with real traffic)
 
-The bridge defaults are starting points. They are settings, so Phase 3 can expose them in YAML.
+The bridge defaults are starting points. Each is a YAML option on the receiver (`docs/RECEIVER.md`).
 
 | Setting | Default | Why |
 | --- | --- | --- |
@@ -90,7 +90,7 @@ Every OOK device reaches HA; no FSK device does. `captures.txt` records that exp
 
 ### Firmware
 
-The DSP files compile in the M5 example with ESP-IDF 6.1.0 and no warnings, on ESPHome 2026.10.2 and again on 2026.11.0. Nothing calls them yet, so they add nothing to the image.
+The DSP files compile in the M5 example with ESP-IDF 6.1.0 and no warnings, on ESPHome 2026.10.2 and again on 2026.11.0. With the receivers wired in (2026-12-06), the image is 649,004 bytes and static internal RAM 87,744 bytes (15 %). The DSP's working state, about 60 KB for two bands, is allocated at boot in internal RAM.
 
 ## Running the tests
 
@@ -130,10 +130,14 @@ tests/dsp/build/rsdr_replay remote_433.92M_250k.cu8
 
 The second command lists each package, its SNR and carrier offset, the bridge's verdict, and the microsecond timings it would forward. Those timings are the reference for the acceptance check "within 10 % per pulse".
 
-## Open for Phase 3
+## Phase 3
 
-- **Wire it into the hub's DSP task.** One front end and one bridge. Flush and reset on every hop, using the block generation counter. Use the band's exact quantised rate for the microsecond conversion.
-- **Measure DSP CPU on the P4 at 2048 kS/s.** The FM discriminator runs on every sample. The rtl_433 port measured 89 % of a core with all its decoders; ours runs none. If it is tight, options are squelch (skip quiet chunks) or running FM only when needed.
-- **Bounded queue from the DSP task to the ESPHome loop**, which calls `on_receive()`. A full queue drops and counts.
-- **YAML options** for the bridge settings and the FSK detector, plus diagnostic counters: forwarded, deduped, dropped by reason, truncated.
-- **Carrier offset diagnostic** (D2): smooth it over many bursts.
+Done 2026-12-06 (`docs/RECEIVER.md`):
+
+- The hub's DSP task runs one front end and one bridge per band (`rtl_sdr_pipeline.c`). A hop or restart flushes on the old band and resets, using the block generation counter. Microseconds use the band's exact quantised rate.
+- A bounded queue of 8 bursts from the DSP task to the ESPHome loop, which calls `on_receive()`. A full queue drops and counts.
+- YAML options for the bridge settings and the FSK detector. Diagnostics: forwarded, deduped, ignored, dropped, carrier offset (averaged per minute), DSP load.
+
+Still open:
+
+- **DSP CPU on the P4 at 2048 kS/s.** On a PC the pipeline takes 16 ns per sample (33 cycles at 2.1 GHz). The P4 number comes from the DSP Load sensor. The FM discriminator runs on every sample. If it is tight, options are squelch (skip quiet chunks) or running FM only when needed.

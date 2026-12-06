@@ -1,6 +1,6 @@
-# API status (Phase 0)
+# API status
 
-Research only. No firmware code exists yet. Written 2026-11-06.
+Written 2026-11-06 as Phase 0 research, before any firmware code. Re-checked 2026-11-24 and 2026-12-06 (sections at the end).
 
 Every claim below was checked in source at the commit in the pin table. File and line references are at those commits. Where I could not check something, it says so.
 
@@ -263,6 +263,32 @@ After word that RF receiving is "officially in HA" (core#186686):
   - A receiver entity must not be `internal`. Internal entities no longer send receive events.
   - Entity keys must be unique across IR and RF entities. One receiver per band means each needs its own name.
 - No code change needed. Stay on ESPHome 2026.10.2 until 2026.11.0 is tagged, then bump it with a recompile and the config tests. Done 2026-12-05, after the soak: config tests and compile pass on 2026.11.0.
+
+## Re-check, 2026-12-06 (Phase 3 start)
+
+Before writing the receiver platform.
+
+ESPHome `2026.11.0`, the pin. Every call the receiver uses is where Phase 0 found it, at these lines:
+
+- `class RadioFrequency : public ir_rf_base::IrRfEntity` (`radio_frequency/radio_frequency.h:79-128`). `control()` is pure virtual (`:119`).
+- `radio_frequency_schema()` adds the duplicate-key validator (`radio_frequency/__init__.py:36-48`). `new_radio_frequency()` is at `:67`.
+- `RadioFrequency::on_receive` runs the local callbacks, then `IrRfEntity::on_receive` (`radio_frequency/radio_frequency.cpp:28-31`).
+- `IrRfEntity::setup()` merges our `set_supports_receiver(true)` (`ir_rf_base/ir_rf_base.cpp:35-41`).
+- `IrRfEntity::on_receive` sends the event with `get_object_id_hash()` as the key, unless the entity is internal (`ir_rf_base.cpp:114-127`).
+- The API server sends it to every client (`api/api_server.cpp:523-533`). A full TCP buffer drops it with a verbose log only (`api/api_connection.cpp:1644-1649`).
+- `RemoteReceiveData(const RawTimings &, tolerance, mode)` keeps a reference, not a copy (`remote_base/remote_base.h:90`, member `:181`). So the timings must live until `on_receive` returns. Ours do: the loop owns them.
+- `USE_RADIO_FREQUENCY` is defined once any platform uses the domain (`core/config.py:824`). The receiver code is built only then.
+
+ESPHome `2026.12.0b1`: the radio_frequency files are unchanged. `ir_rf_base.cpp` now sends `get_entity_key()` and a span. `RemoteReceiveData` gains a `RawTimingsView` constructor and keeps the vector one. Our code compiles on both. Stay on `2026.11.0`.
+
+Home Assistant `2026.12.0b7` at `1ce3458e` (`homeassistant/const.py:24-26`). 2026.12.0 is not out yet.
+
+- `EsphomeRadioFrequencyReceiverEntity` is in it (`esphome/radio_frequency.py:83`). It subscribes at `:110`, filters on key and device_id at `:129-130`, and builds the signal at `:134`. Same as our `dev` pin.
+- A RECEIVER flag still picks the receiver class (`esphome/radio_frequency.py:138-148`).
+- aioesphomeapi is still `46.30.0` (`esphome/manifest.json:22`).
+- **Still no RF receiver consumer in core.** The integrations that import radio_frequency (KlikAanKlikUit, Novy cooker hood, Honeywell string lights, Broadlink, kitchen_sink) all transmit. kitchen_sink's receiver lookup is for infrared. D4 still applies.
+
+No change to the plan. The receiver platform is in `components/rtl_sdr/radio_frequency.py`; see `docs/RECEIVER.md`.
 
 ## Not checked
 

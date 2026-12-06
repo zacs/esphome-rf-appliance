@@ -37,7 +37,7 @@ static inline int64_t now_us() { return esp_timer_get_time(); }
 
 static uint64_t counter_delta(uint64_t now, uint64_t last) { return now >= last ? now - last : now; }
 
-// The DSP's working state (about 70 KB) goes in internal RAM: it is touched for every sample
+// The DSP's working state (about 60 KB for two bands) goes in internal RAM: it is touched for every sample
 static void *dsp_alloc(size_t size) {
   void *ptr = heap_caps_calloc(1, size, MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT);
   if (ptr == nullptr)
