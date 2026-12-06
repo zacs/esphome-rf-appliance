@@ -91,7 +91,7 @@ static void on_package(rsdr_burst_t const *burst, void *ctx)
             .band      = band,
             .timings   = p->out,
             .count     = n,
-            .truncated = n < 2 * (size_t)burst->pulses->num_pulses - 1,
+            .truncated = p->bridges[band].last_truncated,
             .offset_hz = burst->freq_hz - (float)p->bands[band].center_hz,
             .rssi_db   = burst->rssi_db,
             .snr_db    = burst->snr_db,

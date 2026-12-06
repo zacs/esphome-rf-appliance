@@ -8,6 +8,11 @@
     a burst forwarded within the dedupe window, and the rate cap. Each has a counter. A burst longer than
     max_timings is cut to that length (ending on a pulse) and still forwarded; that has a counter too.
 
+    Before the pulse count is final, a glitch filter merges any pulse or gap shorter than filter_us into the one
+    before it, as a receiver holds its level through a glitch. The detector's own floor is 10 samples: 40 us at
+    250 kS/s, but only 4.9 us at 2048 kS/s, where a carrier with brief dropouts otherwise looks like a burst of
+    many pulses.
+
     Plain C, no allocation: the caller owns the bridge struct. Not thread-safe: one bridge per DSP task.
 
     SPDX-License-Identifier: AGPL-3.0-or-later
@@ -30,7 +35,8 @@ extern "C" {
 #define RSDR_DEDUPE_PREFIX 64 ///< timings compared per burst (with the total count)
 
 typedef struct {
-    uint16_t min_pulses;          ///< fewer pulses: dropped as noise (default 10)
+    uint16_t min_pulses;          ///< fewer pulses, after the glitch filter: dropped as noise (default 10)
+    uint16_t filter_us;           ///< pulses and gaps shorter than this merge into the one before (default 20; 0 = off)
     float min_snr_db;             ///< weaker: dropped (default 0 = off: see docs/DSP.md)
     uint16_t max_timings;         ///< longer bursts are cut to this, ending on a pulse (default 2048)
     uint32_t dedupe_window_ms;    ///< a repeat within this long of the forwarded copy is dropped (default 1000; 0 = off)
@@ -71,6 +77,7 @@ typedef struct {
     rsdr_bridge_config_t config;
     rsdr_bridge_counters_t counters;
     float last_freq_hz;      ///< carrier estimate of the last forwarded burst (0 before the first)
+    bool last_truncated;     ///< the last forwarded burst was cut to max_timings
     double tokens;           ///< rate cap bucket
     uint64_t refill_us;
     bool primed;

@@ -104,6 +104,94 @@ static void test_filters(void)
     CHECK(rsdr_bridge_process(&br, &b, 0, out, 4096, &len) == RSDR_FORWARD, "min_snr 0 turns the SNR filter off");
 }
 
+/// A package from alternating pulse, gap, pulse, ... widths in samples (odd count); the ending silence is added
+static rsdr_burst_t make_seq(int const *widths, unsigned count, uint32_t rate)
+{
+    memset(&pd, 0, sizeof(pd));
+    pd.num_pulses  = (count + 1) / 2;
+    pd.sample_rate = rate;
+    for (unsigned i = 0; i < count; i++) {
+        if (i % 2 == 0)
+            pd.pulse[i / 2] = widths[i];
+        else
+            pd.gap[i / 2] = widths[i];
+    }
+    pd.gap[pd.num_pulses - 1] = 25000;
+    return (rsdr_burst_t){.modulation = RSDR_MOD_OOK, .pulses = &pd, .sample_rate = rate, .center_hz = 915000000,
+            .freq_hz = 915000000.0f, .snr_db = 20};
+}
+
+static void check_out(char const *what, int32_t const *want, size_t want_len)
+{
+    CHECK(len == want_len, "%s: %zu timings, want %zu", what, len, want_len);
+    for (size_t i = 0; i < want_len && i < len; i++)
+        CHECK(out[i] == want[i], "%s: timing %zu is %d, want %d", what, i, out[i], want[i]);
+}
+
+static void test_glitch_filter(void)
+{
+    rsdr_bridge_config_t c = no_filters();
+    CHECK(c.filter_us == 20, "filter defaults to 20 us");
+    c.min_pulses = 1;
+    rsdr_bridge_t br;
+    rsdr_bridge_init(&br, &c);
+
+    // 2048k: 41 samples = 20.0 us, the threshold. A carrier with 5-9 us dropouts is one pulse.
+    int carrier[] = {166, -18, 4782, -16, 31019, -10, 9288};
+    for (int i = 0; i < 7; i++)
+        carrier[i] = carrier[i] < 0 ? -carrier[i] : carrier[i];
+    rsdr_burst_t b = make_seq(carrier, 7, 2048000);
+    CHECK(rsdr_bridge_process(&br, &b, 0, out, 4096, &len) == RSDR_FORWARD, "carrier forwards with min_pulses 1");
+    int32_t one[] = {22119}; // 45299 samples
+    check_out("carrier with dropouts", one, 1);
+
+    // The same carrier is too few pulses at the default min_pulses
+    rsdr_bridge_config_t d = no_filters();
+    rsdr_bridge_t brd;
+    rsdr_bridge_init(&brd, &d);
+    b = make_seq(carrier, 7, 2048000);
+    CHECK(rsdr_bridge_process(&brd, &b, 0, out, 4096, &len) == RSDR_DROP_SHORT, "carrier with dropouts is short");
+    CHECK(brd.counters.dropped_short == 1, "counted as short");
+
+    // A 25 us PCM meter (Neptune R900 at 2048k: 51-sample gaps) passes untouched
+    int pcm[] = {74, 51, 74, 51, 137, 113, 74};
+    b = make_seq(pcm, 7, 2048000);
+    CHECK(rsdr_bridge_process(&br, &b, 0, out, 4096, &len) == RSDR_FORWARD, "PCM forwards");
+    int32_t pcm_us[] = {36, -25, 36, -25, 67, -55, 36};
+    check_out("PCM", pcm_us, 7);
+
+    // A short pulse inside a gap joins the gap; a short leading pulse and a short last pulse are dropped
+    int edges[] = {20, 400, 800, 400, 10, 400, 800, 400, 30};
+    b = make_seq(edges, 9, 2048000);
+    CHECK(rsdr_bridge_process(&br, &b, 0, out, 4096, &len) == RSDR_FORWARD, "edges forward");
+    int32_t edges_us[] = {391, -396, 391}; // 800, -(400+10+400), 800 samples; the ending -400, +30 is dropped
+    check_out("short pulses at the edges and in a gap", edges_us, 3);
+
+    // At 250k the filter is 5 samples, below the detector's own 10: nothing changes
+    int slow[] = {88, 262, 88, 262, 88};
+    b = make_seq(slow, 5, 250000);
+    CHECK(rsdr_bridge_process(&br, &b, 0, out, 4096, &len) == RSDR_FORWARD, "250k forwards");
+    int32_t slow_us[] = {352, -1048, 352, -1048, 352};
+    check_out("250k", slow_us, 5);
+
+    // Off: the dropouts stay
+    c.filter_us = 0;
+    rsdr_bridge_init(&br, &c);
+    b = make_seq(carrier, 7, 2048000);
+    CHECK(rsdr_bridge_process(&br, &b, 0, out, 4096, &len) == RSDR_FORWARD && len == 7, "filter 0 keeps all 7");
+
+    // Cut after merging: max_timings counts filtered timings, and the cut still ends on a pulse
+    c.filter_us   = 20;
+    c.max_timings = 4;
+    rsdr_bridge_init(&br, &c);
+    int cut[] = {800, 10, 800, 400, 800, 400, 800, 400, 800};
+    b = make_seq(cut, 9, 2048000);
+    CHECK(rsdr_bridge_process(&br, &b, 0, out, 4096, &len) == RSDR_FORWARD, "cut forwards");
+    int32_t cut_us[] = {786, -195, 391}; // 1610, -400, 800 samples
+    check_out("cut after merging", cut_us, 3);
+    CHECK(br.last_truncated && br.counters.truncated == 1, "counted as truncated");
+}
+
 static void test_dedupe(void)
 {
     rsdr_bridge_config_t c = no_filters();
@@ -141,7 +229,9 @@ static void test_dedupe(void)
     b = make(20, 88, 262, 250000, 20);
     CHECK(rsdr_bridge_process(&br, &b, 21000, out, 4096, &len) == RSDR_DEDUPED, "a remembered one is still a repeat");
 
-    // Short pulses: the absolute tolerance (100 us) covers what 25 % would not
+    // Short pulses: the absolute tolerance (100 us) covers what 25 % would not. Glitch filter off: these are
+    // under its 20 us.
+    c.filter_us = 0;
     rsdr_bridge_init(&br, &c);
     b = make(16, 40, 40, 2048000, 20); // ~20 us pulses
     rsdr_bridge_process(&br, &b, 0, out, 4096, &len);
@@ -192,6 +282,7 @@ int main(void)
     RUN(test_samples_to_us);
     RUN(test_conversion_and_signs);
     RUN(test_filters);
+    RUN(test_glitch_filter);
     RUN(test_dedupe);
     RUN(test_rate_cap);
     return test_summary();
