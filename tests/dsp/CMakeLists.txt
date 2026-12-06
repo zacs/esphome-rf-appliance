@@ -20,6 +20,7 @@ add_library(rsdr_dsp STATIC
   ${COMPONENT}/pulse_detect_fsk.c
   ${COMPONENT}/rtl433_pulse_data.c
   ${COMPONENT}/rtl_sdr_ook.c
+  ${COMPONENT}/rtl_sdr_pipeline.c
   ${COMPONENT}/rtl_sdr_timings.c
 )
 target_include_directories(rsdr_dsp PUBLIC ${COMPONENT})
@@ -29,7 +30,7 @@ target_link_libraries(rsdr_dsp PUBLIC m)
 add_library(synth STATIC synth.c)
 target_link_libraries(synth PUBLIC rsdr_dsp)
 
-foreach(test test_timings test_synthetic)
+foreach(test test_timings test_synthetic test_pipeline)
   add_executable(${test} ${test}.c)
   target_compile_options(${test} PRIVATE -Wall -Wextra)
   target_link_libraries(${test} PRIVATE synth rsdr_dsp)
