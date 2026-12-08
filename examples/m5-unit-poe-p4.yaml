@@ -1,7 +1,8 @@
 # RF puck: M5Stack Unit PoE-P4 + NooElec NESDR SMArt v5, receive only.
 #
-# The rtl_sdr hub hops between 433.92 MHz and 915 MHz. Each band has a radio frequency receiver entity:
-# OOK bursts heard on it go to Home Assistant as raw timings (HA 2026.12.0 or later). See docs/RECEIVER.md.
+# The rtl_sdr hub listens on one band, 433.92 MHz. Its radio frequency receiver entity sends the OOK bursts
+# heard there to Home Assistant as raw timings (HA 2026.12.0 or later). See docs/RECEIVER.md.
+# More bands, such as 915 MHz, make the puck hop between them: docs/CONFIG.md says how to set that up.
 #
 # Before the first flash:
 #   1. esptool chip_id         -> chip revision. Below v3.0 (Unit PoE-P4, SKU U213): engineering_sample: "true".
@@ -29,8 +30,8 @@ esp32:
     type: esp-idf
     version: 6.1.0
     advanced:
-      # -O2 instead of ESPHome's default -Os, for the whole firmware. The DSP runs about 1.4 times faster, which
-      # 915 MHz at 2048 kS/s needs (docs/RECEIVER.md). The image grows; flash has room.
+      # -O2 instead of ESPHome's default -Os, for the whole firmware. The DSP runs faster. 433.92 MHz at 250 kS/s
+      # does not need it, but a 2048 kS/s band does (docs/CONFIG.md). The image grows; flash has room.
       compiler_optimization: PERF
 
 # ESP32-P4NRW32: 32 MB in-package PSRAM. The sample blocks and the driver's pull ring live here.
@@ -105,15 +106,11 @@ light:
 
 rtl_sdr:
   id: sdr
-  # One band at a time. For periodic sensors, set each band's dwell to its sensors' repeat interval plus 5 s, or
-  # use one band; 30 s each can miss a 60 s sensor for 13 minutes (docs/CONFIG.md).
+  # One band: the puck never hops, so it hears every transmission on it. Up to four bands are allowed, but the
+  # dongle hears one at a time; set each band's dwell as docs/CONFIG.md says.
   bands:
     - frequency: 433.92MHz
       sample_rate: 250k
-      dwell: 30s
-    - frequency: 915MHz
-      sample_rate: 2048k
-      dwell: 30s
   gain: auto
   r820t2_if_mode: table
   usb_buffer: 1MB
@@ -128,7 +125,7 @@ rtl_sdr:
     name: USB Overruns
   stream_restarts:
     name: Stream Restarts
-  # Noisy ones: disabled by default in HA, still sent over the API for the smoke test
+  # Disabled by default in HA, still sent over the API for the smoke test
   band:
     name: Band
   samples:
@@ -166,20 +163,6 @@ radio_frequency:
       name: 433.92 MHz Ignored
     carrier_offset:
       name: 433.92 MHz Carrier Offset
-  - platform: rtl_sdr
-    name: 915 MHz
-    band: 915MHz
-    # No FM demodulator on this band: it costs about 40 % of the DSP time at 2048 kS/s, and there it rarely tells
-    # FSK from OOK anyway. Timings are the same; there is no carrier offset sensor.
-    fsk_detection: false
-    forwarded:
-      name: 915 MHz Forwarded
-    dropped:
-      name: 915 MHz Dropped
-    deduped:
-      name: 915 MHz Deduped
-    ignored:
-      name: 915 MHz Ignored
 
 sensor:
   - platform: internal_temperature

@@ -15,7 +15,7 @@ ESPHome API               InfraredRFReceiveEvent (key = the receiver entity) -> 
 Home Assistant            ESPHome integration -> radio frequency receiver entity: state = time of the last burst
 ```
 
-- One receiver entity per band (decision D1a). Each reports its band's range: centre ± half the sample rate. With the example: 433.795-434.045 MHz and 913.976-916.024 MHz.
+- One receiver entity per band (decision D1a). Each reports its band's range: centre ± half the sample rate. The example has one band: 433.795-434.045 MHz. A 915 MHz band at 2048 kS/s would be 913.976-916.024 MHz.
 - Receive only, OOK only. A transmit call is refused with a warning.
 - Timings are microseconds: positive for a pulse, negative for a gap. The trailing gap is dropped. A burst longer than `max_timings` is cut, ending on a pulse.
 - The burst carries no frequency; the entity is the band (D2a). HA always sees `frequency=None`.
@@ -52,7 +52,7 @@ radio_frequency:
 | Option | Default | What it does |
 | --- | --- | --- |
 | `band` | required | The hub band this receiver listens on, by frequency. |
-| `fsk_detection` | true | Runs the FM demodulator. It lets the detector call a package FSK (ignored), and gives the carrier offset. It costs about 40 % of the DSP time. Off: the same timings, no FSK check, no `carrier_offset`. At 2048 kS/s it rarely spots FSK anyway (`docs/DSP.md`), so the example turns it off on 915 MHz. |
+| `fsk_detection` | true | Runs the FM demodulator. It lets the detector call a package FSK (ignored), and gives the carrier offset. It costs about 40 % of the DSP time. Off: the same timings, no FSK check, no `carrier_offset`. At 2048 kS/s it rarely spots FSK anyway (`docs/DSP.md`), so turn it off on a 2048 kS/s band, as `docs/CONFIG.md` does for 915 MHz. |
 | `filter` | 20 µs | Glitch filter. A pulse or gap shorter than this merges into the one before it, as a receiver holds its level through a glitch. The detector's own floor is 10 samples: 40 µs at 250 kS/s, so this changes nothing there, but only 4.9 µs at 2048 kS/s. Up to 1000 µs; 0 = off. |
 | `min_pulses` | 10 | Fewer pulses than this, after the glitch filter, is noise: ignored. |
 | `min_snr` | 0 (off) | Weaker than this is ignored. Off because the SNR reads low right after a hop (`docs/DSP.md`). |
@@ -88,23 +88,23 @@ Flash `examples/m5-unit-poe-p4.yaml`. Add the device to Home Assistant 2026.12.0
 
 These replace "online under Settings > Connectivity > Radio frequency" (D3a). That panel lists transmitters only, for every receive-only device.
 
-1. **Two receiver entities on the device page**, "433.92 MHz" and "915 MHz".
+1. **One receiver entity per band on the device page.** The example has one: "433.92 MHz".
 2. **`radio_frequency/list` returns them under `receivers`.** In a browser logged in to HA as an admin, open the developer console on any HA page and run:
 
    ```js
    await document.querySelector("home-assistant").hass.callWS({type: "radio_frequency/list"})
    ```
 
-   Want: both entities in `receivers`, with `supported_frequency_ranges` `[[433795000, 434045000]]` and `[[913976000, 916024000]]`, and OOK as the only modulation. Nothing from the puck in `transmitters`.
-3. **The state timestamp moves when a remote is pressed.** Press a 433.92 MHz remote while the Band sensor reads 433.920 MHz. The "433.92 MHz" entity's state changes to the time of the press, and "433.92 MHz Forwarded" goes up at its next update.
+   Want: each receiver in `receivers`, with OOK as the only modulation. The example's has `supported_frequency_ranges` `[[433795000, 434045000]]`; a 915 MHz band at 2048 kS/s has `[[913976000, 916024000]]`. Nothing from the puck in `transmitters`.
+3. **The state timestamp moves when a burst is heard.** Press a 433.92 MHz remote, or wait for a 433.92 MHz sensor to send. With more than one band, do it while the Band sensor reads 433.920 MHz. The "433.92 MHz" entity's state changes to the time of the burst, and "433.92 MHz Forwarded" goes up at its next update.
 4. **Smoke test, with bursts.** On a machine on the same network (`docs/M5-BRINGUP.md`, step 3, has the Docker way):
 
    ```bash
    python3 tests/hw_smoke.py rf-puck.local --key <api key> --duration 5m
    ```
 
-   It now also checks the receiver entities: one per band, receive only, OOK, the right range. Press remotes while it runs. It prints each burst it gets, with the first timings, from the same `InfraredRFReceiveEvent` messages HA gets. With `--csv`, every burst's full timings are saved. Want: PASS.
-5. **DSP load at 2048 kS/s.** Enable "DSP Load" in HA, or read `dsp_load` in the smoke test report. It is a one-minute average, so it mixes the two bands. Watch "Dropped Samples" too: if the DSP cannot keep up, the block pool fills and that counter moves. Want: Dropped Samples does not move. First run: 52-55 % average, about 100 % while on 915 MHz, and samples dropped. Second run: 30 % average, about half the core while on 915 MHz, and none dropped.
+   It now also checks the receiver entities: one per band, receive only, OOK, the right range. It expects the example's one band; for other bands, pass `--band FREQ_MHZ:RATE` once per band, e.g. `--band 433.92:250000 --band 915:2048000`. Press remotes while it runs, or let sensors send. It prints each burst it gets, with the first timings, from the same `InfraredRFReceiveEvent` messages HA gets. With `--csv`, every burst's full timings are saved. Want: PASS.
+5. **DSP load at 2048 kS/s.** Only with a 2048 kS/s band, such as the two-band config in `docs/CONFIG.md`; the example's 250 kS/s band needs little. Enable "DSP Load" in HA, or read `dsp_load` in the smoke test report. It is a one-minute average, so with two bands it mixes them. Watch "Dropped Samples" too: if the DSP cannot keep up, the block pool fills and that counter moves. Want: Dropped Samples does not move. First run: 52-55 % average, about 100 % while on 915 MHz, and samples dropped. Second run: 30 % average, about half the core while on 915 MHz, and none dropped.
 
 Waiting for decision D4 (an RF receiver consumer in HA core). Neither can run in stock HA today:
 
@@ -158,7 +158,7 @@ The 433.92 MHz device from the first run sent about every 121 s. That is close t
 
 ## Limits
 
-- **One band at a time.** The puck hops between its bands, 30 s each in the example. Whatever is sent on the other band is missed. Each hop also costs about 1.4 s of deaf time (Phase 1 soak). For a periodic sensor, set its band's dwell longer than the sensor's repeat interval ([CONFIG.md](CONFIG.md#set-each-dwell-longer-than-its-sensors-repeat-interval)). For remotes, use one band: with two, a press is heard about half the time.
+- **One band at a time.** With more than one band, the puck hops between them. Whatever is sent on the other band is missed. Each hop also costs about 1.4 s of deaf time (Phase 1 soak). For a periodic sensor, set its band's dwell longer than the sensor's repeat interval ([CONFIG.md](CONFIG.md#set-each-dwell-longer-than-its-sensors-repeat-interval)). For remotes, use one band: with two, a press is heard about half the time.
 - **OOK only.** Home Assistant's radio frequency entities only take OOK. FSK sensors, such as Ecowitt soil and temperature sensors, are counted as ignored ([CONFIG.md](CONFIG.md#fsk-sensors-are-not-forwarded)).
 - **Every forwarded burst is a recorder row in HA.** The dedupe and rate limit keep that low. A held button forwards about once a second.
 - **A burst's timings are a snapshot of what the pulse detector saw.** Weak or distant remotes can lose or merge pulses. The `ignored` counter and the replay tool help here.

@@ -10,8 +10,8 @@ Smoke test (default, 5 minutes):
 Phase 1 exit soak (24 hours, writes every reading to a CSV):
     python3 tests/hw_smoke.py rf-puck.local --key <api key> --duration 24h --csv soak.csv
 
-The API key can also come from RF_PUCK_API_KEY. Bands default to the example's
-(433.92 MHz at 250 kS/s, 915 MHz at 2048 kS/s); pass --band FREQ_MHZ:RATE once per band otherwise.
+The API key can also come from RF_PUCK_API_KEY. Bands default to the example's one band (433.92 MHz at
+250 kS/s). For other bands, pass --band FREQ_MHZ:RATE once per band, e.g. --band 433.92:250000 --band 915:2048000.
 
 Checks:
   - every sensor, binary sensor and text sensor is a diagnostic
@@ -101,6 +101,11 @@ def parse_band(text: str):
         raise argparse.ArgumentTypeError(f"bad band {text!r}: use FREQ_MHZ:RATE, e.g. 433.92:250000") from err
 
 
+def band_label(freq_mhz: float) -> str:
+    """The band sensor's text for a band, e.g. 433.920 MHz."""
+    return f"{freq_mhz:.3f} MHz"
+
+
 def slug(name: str) -> str:
     return re.sub(r"[^a-z0-9]+", "_", name.lower()).strip("_")
 
@@ -172,12 +177,14 @@ class Monitor:
             self.bands_seen.add(value)
             self.current_band = value
         if role == "rate" and isinstance(value, float) and value > 0:
-            # The hub publishes the rate only once a stream has run 5 s, so the band sensor has caught up by then
-            want = self.band_rate(self.current_band)
+            # The hub publishes the rate only once a stream has run 5 s, so the band sensor has caught up by then.
+            # With one band there is nothing to tell apart: the first readings can come before the band sensor's.
+            band = self.current_band if len(self.args.band) > 1 else band_label(self.args.band[0][0])
+            want = self.band_rate(band)
             if want is not None:
-                self.band_rates.setdefault(self.current_band, []).append(value)
+                self.band_rates.setdefault(band, []).append(value)
                 if abs(value - want) > 0.02 * want:
-                    self.rate_failures.append(f"{value:.0f} S/s on {self.current_band}")
+                    self.rate_failures.append(f"{value:.0f} S/s on {band}")
             elif not any(abs(value - rate) <= 0.02 * rate for _, rate in self.args.band):
                 self.rate_failures.append(f"{value:.0f} S/s")
         if role in ("samples", "uptime") and isinstance(value, float):
@@ -209,7 +216,10 @@ class Monitor:
                 self.problems.append(f"{rx.name}: OOK not in supported modulations ({rx.supported_modulations})")
             self.bursts.setdefault(rx.name, 0)
         if len(self.receivers) != len(self.args.band):
-            self.problems.append(f"{len(self.receivers)} radio frequency entities, want {len(self.args.band)}")
+            self.problems.append(
+                f"{len(self.receivers)} radio frequency entities, want {len(self.args.band)} "
+                "(one per band; pass --band FREQ_MHZ:RATE once per band the device has)"
+            )
 
     def on_rf(self, event):
         elapsed = time.monotonic() - self.started
@@ -234,7 +244,7 @@ class Monitor:
 
     def band_rate(self, label):
         for freq, rate in self.args.band:
-            if label == f"{freq:.3f} MHz":
+            if label == band_label(freq):
                 return rate
         return None
 
@@ -262,7 +272,7 @@ class Monitor:
         problems = list(self.problems)
         if self.last.get("dongle") is not True:
             problems.append("dongle not connected at the end")
-        want_bands = {f"{freq:.3f} MHz" for freq, _ in self.args.band}
+        want_bands = {band_label(freq) for freq, _ in self.args.band}
         if len(self.args.band) > 1 and not want_bands <= self.bands_seen:
             problems.append(f"bands seen {sorted(self.bands_seen)}, want {sorted(want_bands)}")
         if "rate" not in self.last:
@@ -273,10 +283,8 @@ class Monitor:
             if soak:
                 problems.append(f"no sample-rate reading on {label}")
             else:
-                self.notes.append(
-                    f"{label}: no sample-rate reading in this run (the 60 s updates can keep landing on the other "
-                    "band); the soak checks it"
-                )
+                why = " (the 60 s updates can keep landing on the other band)" if len(self.args.band) > 1 else ""
+                self.notes.append(f"{label}: no sample-rate reading in this run{why}; the soak checks it")
         for role, label in (("dropped", "dropped samples"), ("overruns", "USB overruns"), ("restarts", "stream restarts")):
             if role in self.last and self.last[role] != self.first[role]:
                 problems.append(f"{label} moved: {self.first[role]:.0f} -> {self.last[role]:.0f}")
@@ -429,7 +437,7 @@ def main():
     if not args.key:
         parser.error("the API encryption key is required (--key or RF_PUCK_API_KEY)")
     if not args.band:
-        args.band = [(433.92, 250000), (915.0, 2048000)]
+        args.band = [(433.92, 250000)]  # examples/m5-unit-poe-p4.yaml
     return asyncio.run(run(args))
 
 

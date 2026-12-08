@@ -145,7 +145,7 @@ docker run --rm --env-file rf-puck.env rf-puck-smoke <device-ip>
 
 Use the IP, not `rf-puck.local`: mDNS names do not resolve inside Docker's default network.
 
-Pass: `PASS`, with both bands seen, sample rates within 2 % of 250 kS/s and 2048 kS/s, and no dropped samples, overruns, restarts, reboots or API drops.
+Pass: `PASS`, with the sample rate within 2 % of 250 kS/s, and no dropped samples, overruns, restarts, reboots or API drops. The Phase 1 runs used two bands, 433.92 MHz and 915 MHz; the example now has one. For two bands, add `--band 433.92:250000 --band 915:2048000` to the command, and the pass needs both bands seen.
 
 ### Step 4: unplug test (early look at an acceptance item)
 

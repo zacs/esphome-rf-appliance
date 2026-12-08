@@ -5,7 +5,7 @@ The YAML has two parts:
 - `rtl_sdr:`, the hub. It owns the dongle, picks the bands, and hops between them. This page covers it.
 - `radio_frequency:`, one receiver entity per band. It decides which bursts go to Home Assistant. Its options are in [RECEIVER.md](RECEIVER.md#yaml).
 
-`examples/m5-unit-poe-p4.yaml` is a full, working config.
+`examples/m5-unit-poe-p4.yaml` is a full, working config with one band, 433.92 MHz.
 
 ## What the puck is for
 
@@ -19,7 +19,7 @@ Only OOK is forwarded. Check that your sensors are OOK before you plan bands: se
 
 ### Use one band if you can
 
-The dongle hears one band at a time. With one band, the puck never hops: it hears every transmission on that band. No `dwell` is needed.
+The dongle hears one band at a time. With one band, the puck never hops: it hears every transmission on that band. No `dwell` is needed. The example does this.
 
 ```yaml
 rtl_sdr:
@@ -67,6 +67,8 @@ Random dwell lengths do not help. With 30 s ± 50 %, a 60 s sensor's worst gap w
 
 Both bands have sensors? Apply the rule to each. Two bands of 60 s sensors: `dwell: 65s` on each. The cycle is about 133 s, so each sensor is heard at least once every 2.2 minutes.
 
+To add 915 MHz to the example, replace its `bands` and add a second receiver:
+
 ```yaml
 rtl_sdr:
   bands:
@@ -76,7 +78,18 @@ rtl_sdr:
     - frequency: 915MHz
       sample_rate: 2048k
       dwell: 35s   # 915 MHz sensors send every 30 s, plus 5 s
+
+radio_frequency:
+  - platform: rtl_sdr
+    name: 433.92 MHz
+    band: 433.92MHz
+  - platform: rtl_sdr
+    name: 915 MHz
+    band: 915MHz
+    fsk_detection: false   # saves about 40 % of the DSP time at 2048 kS/s
 ```
+
+Keep `compiler_optimization: PERF`: 2048 kS/s needs it. Copy the 433.92 MHz receiver's diagnostics if you want them for 915 MHz too. Run the smoke test with both bands: `--band 433.92:250000 --band 915:2048000`.
 
 Repeat intervals, from rtl_433's decoder notes at the pinned commit:
 

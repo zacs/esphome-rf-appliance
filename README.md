@@ -1,6 +1,6 @@
 # esphome-rf-appliance
 
-A receive-only RF hub for Home Assistant's radio frequency platform. An M5Stack Unit PoE-P4 (ESP32-P4) with a NooElec NESDR SMArt v5 RTL-SDR hears OOK bursts on 433.92 MHz and 915 MHz and hands them to Home Assistant as raw timings, through the standard ESPHome integration.
+A receive-only RF hub for Home Assistant's radio frequency platform. An M5Stack Unit PoE-P4 (ESP32-P4) with a NooElec NESDR SMArt v5 RTL-SDR hears OOK bursts, on 433.92 MHz, 915 MHz or other bands, and hands them to Home Assistant as raw timings, through the standard ESPHome integration.
 
 It is built mostly for periodic sensors: weather stations, temperature and soil sensors, meters. Remotes work too, best with a single band. FSK sensors are not forwarded: Home Assistant's radio frequency entities take OOK only.
 
@@ -15,7 +15,7 @@ Status: Phase 1 (board bring-up) and Phase 2 (the OOK demodulator and timings br
 ## Layout
 
 - `components/rtl_sdr/`: the ESPHome component: the hub (`rtl_sdr.*`), the receiver platform (`radio_frequency.py`, `rtl_sdr_receiver.*`), the band pipeline (`rtl_sdr_pipeline.*`), the OOK front end (`rtl_sdr_ook.*`), the timings bridge (`rtl_sdr_timings.*`) and the rtl_433 files they use (`RTL433_UPSTREAM.md`).
-- `examples/m5-unit-poe-p4.yaml`: the M5 config. Copy `examples/secrets.yaml.example` to `examples/secrets.yaml` first.
+- `examples/m5-unit-poe-p4.yaml`: the M5 config, with one band (433.92 MHz). Copy `examples/secrets.yaml.example` to `examples/secrets.yaml` first.
 - `bringup/esphome-rtl433-m5.yaml`: bring-up step 1, esphome-rtl433 used unmodified to prove the hardware.
 - `tests/config_tests.py`: config validation tests, no hardware needed.
 - `tests/hw_smoke.py`: smoke test and soak monitor for a running puck. It also checks the receiver entities and prints every burst they send. `tests/Dockerfile` runs it in a slim container.
